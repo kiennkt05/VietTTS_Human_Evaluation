@@ -193,6 +193,87 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.request('/api/admin/export?kind=submission_revisions', cookie=second_cookie)[0], 403)
         self.assertEqual(self.request('/api/evaluator/progress?phase=pilot', cookie=first_cookie)[1]['completed'], 1)
 
+    def test_admin_dashboard_group_filters_and_evaluator_logs(self):
+        audio = self.audio_url()
+        for sample_id, style, group in [('neutral_a', 'neutral', 'first'),
+                                        ('neutral_b', 'neutral', 'next'),
+                                        ('fast_a', 'fast', 'first')]:
+            status, _, _ = self.request('/api/admin/sample', 'POST',
+                {'sample_id': sample_id, 'target_text': 'Văn bản thật.',
+                 'audio_url': audio, 'phase': 'pilot',
+                 'private_metadata': {'style_id': style, 'script_group': group}}, self.admin)
+            self.assertEqual(status, 201)
+        first_user, first = self.evaluator('dashboardone')
+        second_user, second = self.evaluator('dashboardtwo')
+        self.assertEqual(self.request('/api/admin/dashboard?phase=pilot', cookie=first)[0], 403)
+        tokens = {name: server.task_token(first_user['id'], 'single', name)
+                  for name in ('neutral_a', 'neutral_b', 'fast_a')}
+        token = tokens['neutral_a']
+        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + token, cookie=first)[0], 200)
+        self.assertEqual(self.request('/api/evaluator/event', 'POST',
+            {'phase': 'pilot', 'item_token': token, 'event_type': 'audio_play'}, first)[0], 200)
+        self.assertEqual(self.request('/api/evaluator/event', 'POST',
+            {'phase': 'pilot', 'item_token': token, 'event_type': 'step_change', 'step': 1}, first)[0], 200)
+        self.assertEqual(self.request('/api/evaluator/event', 'POST',
+            {'phase': 'pilot', 'item_token': token, 'event_type': 'made_up'}, first)[0], 400)
+        self.assertEqual(self.request('/api/evaluator/event', 'POST',
+            {'phase': 'pilot', 'item_token': token, 'event_type': 'audio_play'}, second)[0], 404)
+        exported_events = self.request('/api/admin/export?kind=evaluator_events', cookie=self.admin)[1]
+        event_rows = [json.loads(line) for line in exported_events.decode().splitlines()]
+        self.assertEqual({row['event_type'] for row in event_rows},
+                         {'sample_open', 'audio_play', 'step_change'})
+        self.assertEqual(self.request('/api/admin/export?kind=evaluator_events', cookie=first)[0], 403)
+        labels = {'workflow': 'single', 'status': 'completed',
+                  'text_accuracy': 'no_error', 'error_types': []}
+        for name, value in [('neutral_a', 4), ('fast_a', 2)]:
+            item_token = tokens[name]
+            if name != 'neutral_a':
+                self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + item_token,
+                                              cookie=first)[0], 200)
+            self.assertEqual(self.request('/api/submit', 'POST',
+                {**labels, 'item_token': item_token,
+                 **{key: value for key in server.SCORES}}, first)[0], 200)
+        invalid_token = server.task_token(second_user['id'], 'single', 'neutral_b')
+        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + invalid_token,
+                                      cookie=second)[0], 200)
+        self.assertEqual(self.request('/api/submit', 'POST',
+            {'workflow': 'single', 'item_token': invalid_token, 'status': 'invalid',
+             'status_reason': 'Audio không phát được'}, second)[0], 200)
+        status, data, _ = self.request('/api/admin/dashboard?phase=pilot&group_by=style_id', cookie=self.admin)
+        self.assertEqual(status, 200)
+        self.assertEqual(data['overall']['sample_count'], 3)
+        self.assertEqual(data['overall']['completed_labels'], 2)
+        self.assertEqual(data['overall']['missing_labels'], 7)
+        groups = {row['category']: row for row in data['groups']}
+        self.assertEqual(groups['neutral']['score_means']['naturalness'], 4)
+        self.assertEqual(groups['neutral']['status_counts']['invalid'], 1)
+        self.assertEqual(groups['fast']['score_means']['naturalness'], 2)
+        evaluator = self.request('/api/admin/dashboard/evaluator?phase=pilot&username=dashboardone',
+                                 cookie=self.admin)[1]
+        self.assertEqual(evaluator['event_counts']['sample_open'], 2)
+        self.assertEqual(evaluator['event_counts']['audio_play'], 1)
+        self.assertEqual(evaluator['event_counts']['step_change'], 1)
+        self.assertEqual(evaluator['summary']['status_counts']['completed'], 2)
+        self.assertEqual(len(evaluator['daily']), 1)
+        evaluator_by_script = self.request('/api/admin/dashboard/evaluator?phase=pilot'
+                                           '&username=dashboardone&group_by=script_group',
+                                           cookie=self.admin)[1]
+        self.assertEqual({row['category'] for row in evaluator_by_script['categories']}, {'first'})
+        status, filtered, _ = self.request(
+            '/api/admin/dashboard/group?phase=pilot&group_by=style_id&category=neutral'
+            '&pattern=neutral_*&score_metric=naturalness&minimum=4&maximum=5', cookie=self.admin)
+        self.assertEqual(status, 200)
+        self.assertEqual([row['sample_id'] for row in filtered['samples']], ['neutral_a'])
+        self.assertEqual(filtered['summary']['completed_labels'], 1)
+        self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&category=neutral'
+                                      '&score_metric=naturalness&minimum=5', cookie=self.admin)[1]['samples'], [])
+        self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&category=neutral'
+                                      '&minimum=4', cookie=self.admin)[0], 400)
+        by_script = self.request('/api/admin/dashboard?phase=pilot&group_by=script_group',
+                                 cookie=self.admin)[1]
+        self.assertEqual({row['category'] for row in by_script['groups']}, {'first', 'next'})
+        self.assertEqual(self.request('/api/admin/dashboard?phase=main', cookie=self.admin)[1]['overall']['sample_count'], 0)
+
     def test_single_validation_statuses_and_drafts(self):
         url = self.audio_url()
         self.assertEqual(self.sample('single', url)[0], 201)

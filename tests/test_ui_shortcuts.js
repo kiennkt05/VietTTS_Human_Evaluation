@@ -153,5 +153,29 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.match(main.innerHTML, /Điều khiển bàn phím/);
   assert.doesNotMatch(main.innerHTML, /Quy trình năm bước/);
   assert.equal((main.innerHTML.match(/<tr><td><strong>[1-5]<\/strong><\/td>/g) || []).length, 25);
+  app.dashboard = {
+    overall: {sample_count: 3, completed_samples: 0, completed_labels: 2, target_labels: 9, missing_labels: 7},
+    evaluators: [{username: 'reviewer', completed: 2, total_samples: 3, invalid: 0, skipped: 0,
+      revisions: 1, audio_plays: 4, score_means: {naturalness: 4}}],
+    groups: [{category: 'neutral', sample_count: 2, completed_samples: 0, completed_labels: 1,
+      target_labels: 6, missing_labels: 5, score_means: {naturalness: 4}}],
+    interaction_log_started_at: '2026-12-10T00:00:00+00:00',
+  };
+  app.dashboardView = 'overview';
+  const overview = fn('dashboardHtml')();
+  assert.match(overview, /data-dashboard-evaluator="0"/);
+  assert.match(overview, /data-dashboard-group="0"/);
+  assert.match(overview, /4\.00/);
+  app.dashboardGroup = {category: 'neutral', available_samples: 2, target_annotations: 3,
+    summary: {sample_count: 1, completed_samples: 0, completed_labels: 1, target_labels: 3,
+      missing_labels: 2, score_means: {}, score_distributions: {}, text_accuracy: {no_error: 1, has_error: 0, unsure: 0},
+      status_counts: {completed: 1, invalid: 0, skipped: 0}},
+    samples: [{sample_id: 'neutral_a', status_counts: {completed: 1, invalid: 0, skipped: 0},
+      score_means: {naturalness: 4}, annotations: []}]};
+  app.dashboardView = 'group';
+  const group = fn('dashboardHtml')();
+  assert.match(group, /id="samplePattern"/);
+  assert.match(group, /id="scoreMetric"/);
+  assert.match(group, /data-dashboard-sample="0"/);
   console.log('Evaluator stages, keyboard controls, error guidance and role guide: OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });

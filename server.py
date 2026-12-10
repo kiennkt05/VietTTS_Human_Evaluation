@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import fnmatch
 import hashlib
 import hmac
 import io
@@ -21,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -41,6 +43,8 @@ WORKFLOWS = {'single'}
 ACCURACY = {'no_error', 'has_error', 'unsure'}
 ERRORS = {'omission', 'insertion', 'substitution', 'repetition'}
 SCORES = ['pronunciation', 'intonation', 'pacing', 'audio_quality', 'naturalness']
+ANALYSIS_GROUPS = {'style_id', 'script_group', 'style_instruction'}
+EVALUATOR_EVENTS = {'audio_play', 'audio_pause', 'step_change'}
 CONFIDENCE = {'low', 'medium', 'high'}
 SINGLE_EXPORT_COLUMNS = ['sample_id','username','workflow','phase','status','status_reason',
                          'text_accuracy','error_types',*SCORES,'confidence','note',
@@ -143,9 +147,17 @@ def setup():
           id INTEGER PRIMARY KEY, submission_id INTEGER NOT NULL REFERENCES submissions(id),
           previous_record TEXT NOT NULL, revised_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS evaluator_events (
+          id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+          item_id TEXT NOT NULL REFERENCES samples(sample_id), phase TEXT NOT NULL,
+          event_type TEXT NOT NULL, step INTEGER, occurred_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_events_user_phase ON evaluator_events(user_id,phase,occurred_at);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)', ('target_annotations','3'))
+        c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)',
+                  ('interaction_log_started_at',utcnow()))
         existing = c.execute('SELECT id FROM users WHERE role=? LIMIT 1', ('admin',)).fetchone()
         if not existing:
             pw = os.environ.get('TTS_ADMIN_PASSWORD')
@@ -325,6 +337,8 @@ def open_evaluator_item(user,phase,token):
             draft=None
         item=dict(c.execute('''SELECT target_text,audio_url,phase FROM samples WHERE sample_id=?''',
                             (item_id,)).fetchone())
+        c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,event_type,step,occurred_at)
+            VALUES(?,?,?,?,?,?)''',(user['id'],item_id,phase,'sample_open',None,utcnow()))
     return {'item':item,'task_token':token,'position':position,'total':len(items),
             'draft':json.loads(draft['content']) if draft else {},
             'submission':{'status':submitted['status'],'status_reason':submitted['status_reason']}
@@ -456,9 +470,177 @@ def aggregate(c,phase):
     return {'phase':phase,'target_annotations':target,'single':data}
 
 
+def analysis_context(c,phase,group_by='style_id'):
+    if phase not in PHASES: fail('phase không hợp lệ.')
+    if group_by not in ANALYSIS_GROUPS: fail('Phân loại không hợp lệ.')
+    samples=[]
+    for row in c.execute('SELECT sample_id,phase,style_instruction,private_metadata FROM samples WHERE phase=? ORDER BY created_at,sample_id',(phase,)):
+        sample=dict(row)
+        metadata=json.loads(sample.pop('private_metadata'))
+        raw=sample['style_instruction'] if group_by=='style_instruction' else metadata.get(group_by)
+        sample['category']=str(raw).strip()[:200] if raw is not None and str(raw).strip() else 'Chưa phân loại'
+        samples.append(sample)
+    submissions=[]
+    for row in c.execute('''SELECT s.*,u.username FROM submissions s JOIN users u ON u.id=s.user_id
+        WHERE s.workflow='single' AND s.phase=? ORDER BY s.submitted_at,s.id''',(phase,)):
+        submission=dict(row)
+        submission['labels']=json.loads(submission.pop('labels_json'))
+        submissions.append(submission)
+    events=[dict(row) for row in c.execute('''SELECT e.user_id,e.item_id,e.event_type,e.step,e.occurred_at,
+        u.username FROM evaluator_events e JOIN users u ON u.id=e.user_id
+        WHERE e.phase=? ORDER BY e.occurred_at,e.id''',(phase,))]
+    revisions=Counter(row['username'] for row in c.execute('''SELECT u.username FROM submission_revisions r
+        JOIN submissions s ON s.id=r.submission_id JOIN users u ON u.id=s.user_id WHERE s.phase=?''',(phase,)))
+    flags=Counter(row['username'] for row in c.execute('''SELECT u.username FROM review_flags f
+        JOIN users u ON u.id=f.user_id JOIN samples i ON i.sample_id=f.item_id
+        WHERE i.phase=?''',(phase,)))
+    users=[dict(row) for row in c.execute("SELECT id,username FROM users WHERE role='evaluator' ORDER BY username")]
+    started=c.execute("SELECT value FROM settings WHERE key='interaction_log_started_at'").fetchone()
+    return {'samples':samples,'submissions':submissions,'events':events,'revisions':revisions,
+            'flags':flags,'users':users,'target':get_target(c),
+            'interaction_log_started_at':started['value'] if started else None}
+
+
+def analysis_mean(values):
+    return round(sum(values)/len(values),2) if values else None
+
+
+def analysis_stats(samples,submissions,target):
+    completed=[row for row in submissions if row['status']=='completed']
+    counts=Counter(row['item_id'] for row in completed)
+    return {
+        'sample_count':len(samples),
+        'completed_samples':sum(counts[s['sample_id']]>=target for s in samples),
+        'completed_labels':len(completed),
+        'target_labels':len(samples)*target,
+        'missing_labels':sum(max(0,target-counts[s['sample_id']]) for s in samples),
+        'status_counts':{status:sum(row['status']==status for row in submissions)
+                         for status in ('completed','invalid','skipped')},
+        'score_means':{key:analysis_mean([row['labels'][key] for row in completed]) for key in SCORES},
+        'score_distributions':{key:{str(n):sum(row['labels'][key]==n for row in completed)
+                                    for n in range(1,6)} for key in SCORES},
+        'text_accuracy':{key:sum(row['labels']['text_accuracy']==key for row in completed)
+                         for key in ('no_error','has_error','unsure')},
+        'error_types':{key:sum(key in row['labels']['error_types'] for row in completed)
+                       for key in sorted(ERRORS)},
+        'confidence':{key:sum(row['labels'].get('confidence')==key for row in completed)
+                      for key in ('low','medium','high')},
+    }
+
+
+def admin_dashboard(c,phase,group_by):
+    context=analysis_context(c,phase,group_by)
+    samples=context['samples'];submissions=context['submissions'];target=context['target']
+    groups=[]
+    for category in sorted({sample['category'] for sample in samples},key=str.casefold):
+        subset=[sample for sample in samples if sample['category']==category]
+        ids={sample['sample_id'] for sample in subset}
+        groups.append({'category':category,**analysis_stats(subset,[row for row in submissions if row['item_id'] in ids],target)})
+    evaluators=[]
+    for user in context['users']:
+        mine=[row for row in submissions if row['user_id']==user['id']]
+        completed=[row for row in mine if row['status']=='completed']
+        evaluators.append({'username':user['username'],'completed':len(completed),
+            'invalid':sum(row['status']=='invalid' for row in mine),
+            'skipped':sum(row['status']=='skipped' for row in mine),
+            'total_samples':len(samples),
+            'score_means':{key:analysis_mean([row['labels'][key] for row in completed]) for key in SCORES},
+            'mean_duration_seconds':analysis_mean([row['duration_seconds'] for row in mine]),
+            'revisions':context['revisions'][user['username']],
+            'audio_plays':sum(event['user_id']==user['id'] and event['event_type']=='audio_play'
+                              for event in context['events'])})
+    return {'phase':phase,'group_by':group_by,'target_annotations':target,
+            'interaction_log_started_at':context['interaction_log_started_at'],
+            'overall':analysis_stats(samples,submissions,target),
+            'groups':groups,'evaluators':evaluators}
+
+
+def admin_evaluator_analysis(c,phase,username,group_by='style_id'):
+    context=analysis_context(c,phase,group_by)
+    user=next((row for row in context['users'] if row['username']==username),None)
+    if user is None: fail('Evaluator không tồn tại.',404)
+    mine=[row for row in context['submissions'] if row['user_id']==user['id']]
+    events=[row for row in context['events'] if row['user_id']==user['id']]
+    category_by_id={sample['sample_id']:sample['category'] for sample in context['samples']}
+    daily=[]
+    for day in sorted({row['submitted_at'][:10] for row in mine}):
+        rows=[row for row in mine if row['submitted_at'].startswith(day)]
+        daily.append({'day':day,**analysis_stats([],rows,context['target'])})
+    categories=[]
+    for category in sorted({sample['category'] for sample in context['samples']},key=str.casefold):
+        rows=[row for row in mine if category_by_id[row['item_id']]==category]
+        if rows:
+            categories.append({'category':category,**analysis_stats([],rows,context['target'])})
+    samples=[{'sample_id':row['item_id'],'category':category_by_id[row['item_id']],
+              'status':row['status'],'status_reason':row['status_reason'],
+              'submitted_at':row['submitted_at'],'duration_seconds':row['duration_seconds'],
+              'labels':row['labels']} for row in reversed(mine)]
+    return {'phase':phase,'group_by':group_by,'username':username,'total_samples':len(context['samples']),
+            'summary':analysis_stats(context['samples'],mine,context['target']),
+            'mean_duration_seconds':analysis_mean([row['duration_seconds'] for row in mine]),
+            'revisions':context['revisions'][username],'flags':context['flags'][username],
+            'interaction_log_started_at':context['interaction_log_started_at'],
+            'event_counts':dict(Counter(row['event_type'] for row in events)),
+            'recent_events':[{'sample_id':row['item_id'],'event_type':row['event_type'],
+                              'step':row['step'],'occurred_at':row['occurred_at']}
+                             for row in reversed(events[-80:])],
+            'daily':daily,'categories':categories,'samples':samples}
+
+
+def admin_group_analysis(c,phase,group_by,category,pattern,score_metric,minimum,maximum):
+    context=analysis_context(c,phase,group_by)
+    if len(category)>200 or len(pattern)>100: fail('Bộ lọc quá dài.')
+    if score_metric and score_metric not in SCORES: fail('Tiêu chí điểm không hợp lệ.')
+    if (minimum is not None or maximum is not None) and not score_metric:
+        fail('Chọn tiêu chí trước khi lọc điểm.')
+    if minimum is not None and (minimum<1 or minimum>5): fail('Điểm tối thiểu không hợp lệ.')
+    if maximum is not None and (maximum<1 or maximum>5): fail('Điểm tối đa không hợp lệ.')
+    if minimum is not None and maximum is not None and minimum>maximum: fail('Khoảng điểm không hợp lệ.')
+    categories={sample['category'] for sample in context['samples']}
+    if category not in categories: fail('Phân loại không tồn tại trong giai đoạn này.',404)
+    by_sample=defaultdict(list)
+    for row in context['submissions']: by_sample[row['item_id']].append(row)
+    filtered=[]
+    for sample in context['samples']:
+        if sample['category']!=category: continue
+        name=sample['sample_id'].casefold()
+        query=pattern.casefold()
+        if query and not (fnmatch.fnmatchcase(name,query) if any(ch in query for ch in '*?[]') else query in name):
+            continue
+        if score_metric:
+            values=[row['labels'][score_metric] for row in by_sample[sample['sample_id']]
+                    if row['status']=='completed']
+            mean=analysis_mean(values)
+            if mean is None or minimum is not None and mean<minimum or maximum is not None and mean>maximum:
+                continue
+        filtered.append(sample)
+    selected={sample['sample_id'] for sample in filtered}
+    submissions=[row for row in context['submissions'] if row['item_id'] in selected]
+    sample_rows=[]
+    for sample in filtered:
+        rows=by_sample[sample['sample_id']]
+        stats=analysis_stats([sample],rows,context['target'])
+        sample_rows.append({'sample_id':sample['sample_id'],'status_counts':stats['status_counts'],
+                            'score_means':stats['score_means'],
+                            'text_accuracy':stats['text_accuracy'],
+                            'annotations':[{'username':row['username'],'status':row['status'],
+                                'status_reason':row['status_reason'],'labels':row['labels'],
+                                'submitted_at':row['submitted_at']} for row in rows]})
+    return {'phase':phase,'group_by':group_by,'category':category,
+            'filters':{'pattern':pattern,'score_metric':score_metric,'minimum':minimum,'maximum':maximum},
+            'available_samples':sum(sample['category']==category for sample in context['samples']),
+            'target_annotations':context['target'],
+            'summary':analysis_stats(filtered,submissions,context['target']),
+            'samples':sample_rows}
+
+
 def export_rows(c,kind):
     if kind=='samples':
         return [dict(x) for x in c.execute('SELECT * FROM samples ORDER BY created_at')]
+    if kind=='evaluator_events':
+        return [dict(row) for row in c.execute('''SELECT u.username,e.item_id AS sample_id,e.phase,
+            e.event_type,e.step,e.occurred_at FROM evaluator_events e
+            JOIN users u ON u.id=e.user_id ORDER BY e.id''')]
     if kind=='submission_revisions':
         result=[]
         for x in c.execute('''SELECT r.id AS revision_id,r.previous_record,r.revised_at,u.username
@@ -590,6 +772,34 @@ class Handler(BaseHTTPRequestHandler):
             if phase not in PHASES: fail('phase không hợp lệ.')
             with db() as c: self.send_json(aggregate(c,phase))
             return
+        if path=='/api/admin/dashboard':
+            auth(self,True)
+            phase=qs.get('phase',['main'])[0]
+            group_by=qs.get('group_by',['style_id'])[0]
+            with db() as c: self.send_json(admin_dashboard(c,phase,group_by))
+            return
+        if path=='/api/admin/dashboard/evaluator':
+            auth(self,True)
+            phase=qs.get('phase',['main'])[0]
+            username=qs.get('username',[''])[0]
+            group_by=qs.get('group_by',['style_id'])[0]
+            with db() as c: self.send_json(admin_evaluator_analysis(c,phase,username,group_by))
+            return
+        if path=='/api/admin/dashboard/group':
+            auth(self,True)
+            phase=qs.get('phase',['main'])[0]
+            group_by=qs.get('group_by',['style_id'])[0]
+            category=qs.get('category',[''])[0]
+            pattern=qs.get('pattern',[''])[0]
+            score_metric=qs.get('score_metric',[''])[0]
+            try:
+                minimum=int(qs['minimum'][0]) if 'minimum' in qs else None
+                maximum=int(qs['maximum'][0]) if 'maximum' in qs else None
+            except ValueError: fail('Khoảng điểm không hợp lệ.')
+            with db() as c:
+                self.send_json(admin_group_analysis(c,phase,group_by,category,pattern,
+                                                    score_metric,minimum,maximum))
+            return
         if path=='/api/admin/submissions':
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
@@ -603,7 +813,8 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/admin/export':
             auth(self,True)
             kind=qs.get('kind',[''])[0]
-            if kind not in {'samples','single_annotations','single_annotations_csv','submission_revisions'}:
+            if kind not in {'samples','single_annotations','single_annotations_csv',
+                            'submission_revisions','evaluator_events'}:
                 fail('Export không hợp lệ.')
             with db() as c:
                 rawkind=kind.removesuffix('_csv')
@@ -695,6 +906,21 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('DELETE FROM review_flags WHERE user_id=? AND item_id=?',
                               (user['id'],item_id))
             self.send_json({'ok':True,'flagged':flagged});return
+        if path=='/api/evaluator/event':
+            user=auth(self)
+            if user['role']!='evaluator': fail('Chỉ annotator có thể ghi thao tác.',403)
+            d=body_json(self)
+            event_type=d.get('event_type')
+            step=d.get('step')
+            if event_type not in EVALUATOR_EVENTS: fail('Loại thao tác không hợp lệ.')
+            if event_type=='step_change':
+                if type(step) is not int or not 0<=step<=6: fail('Bước không hợp lệ.')
+            elif step is not None: fail('Thao tác audio không có bước.')
+            with LOCK,db() as c:
+                item_id=item_id_for_token(c,user,d.get('phase'),d.get('item_token'))
+                c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,event_type,step,occurred_at)
+                    VALUES(?,?,?,?,?,?)''',(user['id'],item_id,d['phase'],event_type,step,utcnow()))
+            self.send_json({'ok':True});return
         if path=='/api/draft':
             user=auth(self)
             if user['role']!='evaluator': fail('Chỉ annotator có thể lưu bản nháp.',403)
