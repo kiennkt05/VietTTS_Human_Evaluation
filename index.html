@@ -1931,7 +1931,8 @@
         event.preventDefault(); submitCompleted(); return
       }
       if (event.key === 'Enter' && app.step < 2) {
-        if (target?.closest?.('button')) return;
+        const button = target?.closest?.('button');
+        if (button && !button.matches?.('[data-micro-none],[data-micro-error],[data-score]')) return;
         event.preventDefault(); goToPosition(atPosition() + 1); return
       }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); const next = atPosition() + (event.key === 'ArrowRight' ? 1 : -1); if (next <= 6) goToPosition(next); return }

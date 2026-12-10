@@ -44,7 +44,8 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.equal(app.form.reading_pronunciation, null);
   assert.equal(key('0'), true);
   assert.deepEqual([...app.form.reading_pronunciation], []);
-  assert.equal(key('Enter'), true);
+  const choiceTarget = {isContentEditable: false, closest: selector => selector === 'button' ? {matches: query => query.includes('[data-micro-none]')} : null};
+  assert.equal(key('Enter', choiceTarget), true);
   await tick();
   assert.equal(app.substep, 1);
   assert.equal(key('3'), true);
@@ -62,7 +63,8 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
     assert.ok(markup.includes('data-score="' + name + '"'));
     assert.equal(key(String(i)), true);
     assert.equal(app.form[name], i);
-    assert.equal(key('Enter'), true);
+    const scoreTarget = {isContentEditable: false, closest: selector => selector === 'button' ? {matches: query => query.includes('[data-score]')} : null};
+    assert.equal(key('Enter', scoreTarget), true);
     await tick();
   }
   assert.equal(app.step, 2);
