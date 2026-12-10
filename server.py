@@ -56,7 +56,10 @@ MICRO_GROUPS = {
     'signal': {'distortion', 'volume_jump', 'extraneous_sound'},
 }
 SCORES = ['pause_placement', 'rhythm_speed', 'emphasis']
-ANALYSIS_GROUPS = {'category', 'style_id', 'script_group', 'style_instruction'}
+DEFAULT_ANALYSIS_GROUP = 'kind_model'
+ANALYSIS_GROUPS = {DEFAULT_ANALYSIS_GROUP, 'style_id', 'script_group', 'style_instruction'}
+MAX_CLASSIFICATION_PART = 200
+UNCLASSIFIED = 'Chưa phân loại'
 EVALUATOR_EVENTS = {'audio_play', 'audio_pause', 'step_change'}
 CONFIDENCE = {'low', 'medium', 'high'}
 SINGLE_EXPORT_COLUMNS = ['sample_id','username','workflow','phase','status','status_reason',
@@ -138,7 +141,8 @@ def setup():
         CREATE TABLE IF NOT EXISTS samples (
           sample_id TEXT PRIMARY KEY, target_text TEXT NOT NULL, audio_url TEXT NOT NULL,
           style_instruction TEXT NOT NULL DEFAULT '', reference_audio_url TEXT NOT NULL DEFAULT '',
-          phase TEXT NOT NULL CHECK(phase IN ('pilot','main')), category TEXT NOT NULL DEFAULT '',
+          phase TEXT NOT NULL CHECK(phase IN ('pilot','main')),
+          kind TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
           private_metadata TEXT NOT NULL DEFAULT '{}',
           created_at TEXT NOT NULL, duration_seconds REAL
         );
@@ -180,7 +184,7 @@ def setup():
           sample_id TEXT PRIMARY KEY REFERENCES samples(sample_id),
           batch_id INTEGER NOT NULL REFERENCES mix_batches(id) ON DELETE CASCADE,
           session_number INTEGER NOT NULL, source_position INTEGER NOT NULL,
-          category_key TEXT NOT NULL, script_key TEXT NOT NULL,
+          kind_model TEXT NOT NULL, script_key TEXT NOT NULL,
           duration_seconds REAL NOT NULL, duration_source TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_mix_items_batch ON mix_items(batch_id,session_number);
@@ -191,18 +195,10 @@ def setup():
           PRIMARY KEY(user_id,sample_id)
         );
         ''')
+        c.execute('BEGIN')
         if 'workflow' not in {row['name'] for row in c.execute('PRAGMA table_info(evaluator_events)')}:
             c.execute("ALTER TABLE evaluator_events ADD COLUMN workflow TEXT NOT NULL DEFAULT 'single'")
-        if 'category' not in {row['name'] for row in c.execute('PRAGMA table_info(samples)')}:
-            c.execute("ALTER TABLE samples ADD COLUMN category TEXT NOT NULL DEFAULT ''")
-            for row in c.execute('SELECT sample_id,private_metadata FROM samples').fetchall():
-                try:
-                    value=json.loads(row['private_metadata']).get('style_id')
-                except (ValueError, TypeError, AttributeError):
-                    value=None
-                if isinstance(value,str) and value.strip():
-                    c.execute('UPDATE samples SET category=? WHERE sample_id=?',
-                              (value.strip()[:200],row['sample_id']))
+        migrate_sample_classification(c)
         if 'duration_seconds' not in {row['name'] for row in c.execute('PRAGMA table_info(samples)')}:
             c.execute('ALTER TABLE samples ADD COLUMN duration_seconds REAL')
         c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)',
@@ -233,6 +229,48 @@ def setup():
 
 def get_target(c):
     return c.execute("SELECT COUNT(*) FROM users WHERE role='evaluator'").fetchone()[0]
+
+
+def sample_kind_model(sample):
+    kind, model = sample['kind'], sample['model']
+    return f'{kind}_{model}' if kind and model else UNCLASSIFIED
+
+
+def migrate_sample_classification(c):
+    columns = {row['name'] for row in c.execute('PRAGMA table_info(samples)')}
+    if 'kind' not in columns:
+        c.execute("ALTER TABLE samples ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
+    if 'model' not in columns:
+        c.execute("ALTER TABLE samples ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+    if not {'kind','model'} <= columns:
+        legacy_kind = 'category' if 'category' in columns else "'' AS category"
+        rows = c.execute(f'SELECT sample_id,kind,model,private_metadata,{legacy_kind} FROM samples').fetchall()
+
+        def first_known(*values):
+            for value in values:
+                if isinstance(value,str) and (value := normalized_text(value)):
+                    return value[:MAX_CLASSIFICATION_PART]
+            return ''
+
+        for row in rows:
+            try:
+                metadata = json.loads(row['private_metadata'])
+            except (ValueError,TypeError):
+                metadata = {}
+            if not isinstance(metadata,dict):
+                metadata = {}
+            kind = first_known(row['kind'],metadata.get('kind'),metadata.get('kind_id'),
+                               metadata.get('style_id'),row['category'])
+            model = first_known(row['model'],metadata.get('model'),metadata.get('tts_model'),
+                                metadata.get('model_id'))
+            c.execute('UPDATE samples SET kind=?,model=? WHERE sample_id=?',(kind,model,row['sample_id']))
+    if 'category_key' in {row['name'] for row in c.execute('PRAGMA table_info(mix_items)')}:
+        c.execute('ALTER TABLE mix_items RENAME COLUMN category_key TO kind_model')
+        # An issued order keeps the same positions. An unissued preview can be rebuilt.
+        c.execute('DELETE FROM mix_batches WHERE issued=0')
+        rows = c.execute('SELECT s.sample_id,s.kind,s.model FROM samples s JOIN mix_items USING(sample_id)').fetchall()
+        c.executemany('UPDATE mix_items SET kind_model=? WHERE sample_id=?',
+                      ((sample_kind_model(row),row['sample_id']) for row in rows))
 
 
 def auth(h, admin=False):
@@ -302,18 +340,22 @@ def normalize_sample(o, *, from_manifest=False):
     style = (o.get('style_instruction') or '').strip()
     meta = o.get('private_metadata',{})
     if not isinstance(meta,dict): fail('private_metadata phải là object JSON')
-    if o.get('category') is not None and not isinstance(o['category'],str):
-        fail('category phải là chuỗi.')
-    category=(o.get('category') or '').strip()
-    if not category and isinstance(meta.get('style_id'),str): category=meta['style_id'].strip()
-    if len(category)>200: fail('category tối đa 200 ký tự.')
+    kind_model_parts = []
+    for field in ('kind','model'):
+        value = o.get(field)
+        if not isinstance(value,str) or not (value := normalized_text(value)):
+            fail(f'Sample {sid} cần trường {field} là chuỗi không rỗng.')
+        if len(value)>MAX_CLASSIFICATION_PART:
+            fail(f'{field} của sample {sid} tối đa {MAX_CLASSIFICATION_PART} ký tự.')
+        kind_model_parts.append(value)
+    kind, model = kind_model_parts
     duration_field = 'duration' if from_manifest else 'duration_seconds'
     duration = o.get(duration_field)
     if from_manifest and duration is None:
         fail(f'Sample {sid} cần trường duration (số giây).')
     if duration is not None and (type(duration) not in (int, float) or not 0 < duration <= 86400):
         fail(f'{duration_field} của sample {sid} phải là số giây lớn hơn 0 và tối đa 86400.')
-    return (sid,target,audio_url,style,ref,phase,category,json_dumps(meta),utcnow(),duration)
+    return (sid,target,audio_url,style,ref,phase,kind,model,json_dumps(meta),utcnow(),duration)
 
 
 def valid_audio_url(url):
@@ -405,13 +447,13 @@ def ensure_mix(c, phase):
         script = ('id:' + script_id) if script_id else ('text:' + normalized_text(sample['target_text']))
         duration, source = mix_duration(sample, ffprobe)
         samples.append({'sample_id':sample['sample_id'], 'source_position':position,
-                        'category_key':normalized_text(sample['category']).casefold(),
+                        'kind_model':sample_kind_model(sample),
                         'script_key':hashlib.sha256(script.encode('utf-8')).hexdigest(),
                         'duration_seconds':duration, 'duration_source':source})
     sessions = make_sessions(samples, mix_session_count(c, phase), seed)
     c.executemany('''INSERT INTO mix_items(sample_id,batch_id,session_number,source_position,
-                     category_key,script_key,duration_seconds,duration_source) VALUES(?,?,?,?,?,?,?,?)''',
-                  ((s['sample_id'],batch_id,number,s['source_position'],s['category_key'],
+                     kind_model,script_key,duration_seconds,duration_source) VALUES(?,?,?,?,?,?,?,?)''',
+                  ((s['sample_id'],batch_id,number,s['source_position'],s['kind_model'],
                     s['script_key'],s['duration_seconds'],s['duration_source'])
                    for number, rows in enumerate(sessions,original[0]+1) for s in rows))
 
@@ -623,15 +665,20 @@ def aggregate(c,phase):
     return {'phase':phase,'target_annotations':target,'single':data}
 
 
-def analysis_context(c,phase,group_by='category'):
+def analysis_context(c,phase,group_by=DEFAULT_ANALYSIS_GROUP):
     if phase not in PHASES: fail('phase không hợp lệ.')
     if group_by not in ANALYSIS_GROUPS: fail('Phân loại không hợp lệ.')
     samples=[]
-    for row in c.execute('SELECT sample_id,phase,style_instruction,category,private_metadata FROM samples WHERE phase=? ORDER BY created_at,sample_id',(phase,)):
+    for row in c.execute('''SELECT sample_id,phase,style_instruction,kind,model,private_metadata
+                            FROM samples WHERE phase=? ORDER BY created_at,sample_id''',(phase,)):
         sample=dict(row)
         metadata=json.loads(sample.pop('private_metadata'))
-        raw=sample[group_by] if group_by in {'category','style_instruction'} else metadata.get(group_by)
-        sample['category']=str(raw).strip()[:200] if raw is not None and str(raw).strip() else 'Chưa phân loại'
+        sample['kind_model']=sample_kind_model(sample)
+        if group_by==DEFAULT_ANALYSIS_GROUP:
+            sample['group']=sample['kind_model']
+        else:
+            raw=sample[group_by] if group_by=='style_instruction' else metadata.get(group_by)
+            sample['group']=(str(raw).strip()[:200] if raw is not None else '') or UNCLASSIFIED
         samples.append(sample)
     submissions=[]
     for row in c.execute('''SELECT s.*,u.username FROM submissions s JOIN users u ON u.id=s.user_id
@@ -687,10 +734,10 @@ def admin_dashboard(c,phase,group_by):
     context=analysis_context(c,phase,group_by)
     samples=context['samples'];submissions=context['submissions'];target=context['target']
     groups=[]
-    for category in sorted({sample['category'] for sample in samples},key=str.casefold):
-        subset=[sample for sample in samples if sample['category']==category]
+    for group in sorted({sample['group'] for sample in samples},key=str.casefold):
+        subset=[sample for sample in samples if sample['group']==group]
         ids={sample['sample_id'] for sample in subset}
-        groups.append({'category':category,**analysis_stats(subset,[row for row in submissions if row['item_id'] in ids],target)})
+        groups.append({'group':group,**analysis_stats(subset,[row for row in submissions if row['item_id'] in ids],target)})
     evaluators=[]
     for user in context['users']:
         mine=[row for row in submissions if row['user_id']==user['id']]
@@ -710,23 +757,24 @@ def admin_dashboard(c,phase,group_by):
             'groups':groups,'evaluators':evaluators}
 
 
-def admin_evaluator_analysis(c,phase,username,group_by='category'):
+def admin_evaluator_analysis(c,phase,username,group_by=DEFAULT_ANALYSIS_GROUP):
     context=analysis_context(c,phase,group_by)
     user=next((row for row in context['users'] if row['username']==username),None)
     if user is None: fail('Evaluator không tồn tại.',404)
     mine=[row for row in context['submissions'] if row['user_id']==user['id']]
     events=[row for row in context['events'] if row['user_id']==user['id']]
-    category_by_id={sample['sample_id']:sample['category'] for sample in context['samples']}
+    sample_by_id={sample['sample_id']:sample for sample in context['samples']}
     daily=[]
     for day in sorted({row['submitted_at'][:10] for row in mine}):
         rows=[row for row in mine if row['submitted_at'].startswith(day)]
         daily.append({'day':day,**analysis_stats([],rows,context['target'])})
-    categories=[]
-    for category in sorted({sample['category'] for sample in context['samples']},key=str.casefold):
-        rows=[row for row in mine if category_by_id[row['item_id']]==category]
+    groups=[]
+    for group in sorted({sample['group'] for sample in context['samples']},key=str.casefold):
+        rows=[row for row in mine if sample_by_id[row['item_id']]['group']==group]
         if rows:
-            categories.append({'category':category,**analysis_stats([],rows,context['target'])})
-    samples=[{'sample_id':row['item_id'],'category':category_by_id[row['item_id']],
+            groups.append({'group':group,**analysis_stats([],rows,context['target'])})
+    samples=[{'sample_id':row['item_id'],'group':sample_by_id[row['item_id']]['group'],
+              'kind_model':sample_by_id[row['item_id']]['kind_model'],
               'status':row['status'],'status_reason':row['status_reason'],
               'submitted_at':row['submitted_at'],'duration_seconds':row['duration_seconds'],
               'labels':row['labels']} for row in reversed(mine)]
@@ -739,25 +787,25 @@ def admin_evaluator_analysis(c,phase,username,group_by='category'):
             'recent_events':[{'sample_id':row['item_id'],'event_type':row['event_type'],
                               'step':row['step'],'occurred_at':row['occurred_at']}
                              for row in reversed(events[-80:])],
-            'daily':daily,'categories':categories,'samples':samples}
+            'daily':daily,'groups':groups,'samples':samples}
 
 
-def admin_group_analysis(c,phase,group_by,category,pattern,score_metric,minimum,maximum):
+def admin_group_analysis(c,phase,group_by,group,pattern,score_metric,minimum,maximum):
     context=analysis_context(c,phase,group_by)
-    if len(category)>200 or len(pattern)>100: fail('Bộ lọc quá dài.')
+    if len(group)>2*MAX_CLASSIFICATION_PART+1 or len(pattern)>100: fail('Bộ lọc quá dài.')
     if score_metric and score_metric not in SCORES: fail('Tiêu chí điểm không hợp lệ.')
     if (minimum is not None or maximum is not None) and not score_metric:
         fail('Chọn tiêu chí trước khi lọc điểm.')
     if minimum is not None and (minimum<0 or minimum>2): fail('Điểm tối thiểu không hợp lệ.')
     if maximum is not None and (maximum<0 or maximum>2): fail('Điểm tối đa không hợp lệ.')
     if minimum is not None and maximum is not None and minimum>maximum: fail('Khoảng điểm không hợp lệ.')
-    categories={sample['category'] for sample in context['samples']}
-    if category and category not in categories: fail('Phân loại không tồn tại trong giai đoạn này.',404)
+    groups={sample['group'] for sample in context['samples']}
+    if group and group not in groups: fail('Nhóm không tồn tại trong giai đoạn này.',404)
     by_sample=defaultdict(list)
     for row in context['submissions']: by_sample[row['item_id']].append(row)
     filtered=[]
     for sample in context['samples']:
-        if category and sample['category']!=category: continue
+        if group and sample['group']!=group: continue
         name=sample['sample_id'].casefold()
         query=pattern.casefold()
         if query and not (fnmatch.fnmatchcase(name,query) if any(ch in query for ch in '*?[]') else query in name):
@@ -775,24 +823,37 @@ def admin_group_analysis(c,phase,group_by,category,pattern,score_metric,minimum,
     for sample in filtered:
         rows=by_sample[sample['sample_id']]
         stats=analysis_stats([sample],rows,context['target'])
-        sample_rows.append({'sample_id':sample['sample_id'],'category':sample['category'],
+        sample_rows.append({'sample_id':sample['sample_id'],'group':sample['group'],
+                            'kind_model':sample['kind_model'],
                             'status_counts':stats['status_counts'],
                             'score_means':stats['score_means'],
                             'micro_error_counts':stats['micro_error_counts'],
                             'annotations':[{'username':row['username'],'status':row['status'],
                                 'status_reason':row['status_reason'],'labels':row['labels'],
                                 'submitted_at':row['submitted_at']} for row in rows]})
-    return {'phase':phase,'group_by':group_by,'category':category,
+    return {'phase':phase,'group_by':group_by,'group':group,
             'filters':{'pattern':pattern,'score_metric':score_metric,'minimum':minimum,'maximum':maximum},
-            'available_samples':sum(not category or sample['category']==category for sample in context['samples']),
+            'available_samples':sum(not group or sample['group']==group for sample in context['samples']),
             'target_annotations':context['target'],
             'summary':analysis_stats(filtered,submissions,context['target']),
             'samples':sample_rows}
 
 
+def admin_sample_rows(c):
+    rows = []
+    for record in c.execute('''SELECT sample_id,target_text,audio_url,style_instruction,reference_audio_url,
+                               phase,kind,model,private_metadata,created_at,duration_seconds
+                               FROM samples ORDER BY created_at,sample_id'''):
+        sample = dict(record)
+        sample['kind_model'] = sample_kind_model(sample)
+        sample['private_metadata'] = json.loads(sample['private_metadata'])
+        rows.append(sample)
+    return rows
+
+
 def export_rows(c,kind):
     if kind=='samples':
-        return [dict(x) for x in c.execute('SELECT * FROM samples ORDER BY created_at')]
+        return admin_sample_rows(c)
     if kind=='evaluator_events':
         return [dict(row) for row in c.execute('''SELECT u.username,e.item_id AS sample_id,e.phase,
             e.workflow,e.event_type,e.step,e.occurred_at FROM evaluator_events e
@@ -914,9 +975,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/admin/data':
             auth(self,True)
             with db() as c:
-                samples=[dict(x) for x in c.execute('SELECT * FROM samples ORDER BY created_at')]
-                for x in samples: x['private_metadata']=json.loads(x['private_metadata'])
-                self.send_json({'samples':samples,'target_annotations':get_target(c)})
+                self.send_json({'samples':admin_sample_rows(c),'target_annotations':get_target(c)})
             return
         if path=='/api/admin/users':
             auth(self,True)
@@ -933,7 +992,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/admin/dashboard':
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
-            group_by=qs.get('group_by',['category'])[0]
+            group_by=qs.get('group_by',[DEFAULT_ANALYSIS_GROUP])[0]
             with db() as c: self.send_json(admin_dashboard(c,phase,group_by))
             return
         if path=='/api/admin/mixing':
@@ -946,14 +1005,14 @@ class Handler(BaseHTTPRequestHandler):
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
             username=qs.get('username',[''])[0]
-            group_by=qs.get('group_by',['category'])[0]
+            group_by=qs.get('group_by',[DEFAULT_ANALYSIS_GROUP])[0]
             with db() as c: self.send_json(admin_evaluator_analysis(c,phase,username,group_by))
             return
         if path in ('/api/admin/dashboard/detail','/api/admin/dashboard/group'):
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
-            group_by=qs.get('group_by',['category'])[0]
-            category=qs.get('category',[''])[0]
+            group_by=qs.get('group_by',[DEFAULT_ANALYSIS_GROUP])[0]
+            group=qs.get('group',[''])[0]
             pattern=qs.get('pattern',[''])[0]
             score_metric=qs.get('score_metric',[''])[0]
             try:
@@ -961,7 +1020,7 @@ class Handler(BaseHTTPRequestHandler):
                 maximum=int(qs['maximum'][0]) if 'maximum' in qs else None
             except ValueError: fail('Khoảng điểm không hợp lệ.')
             with db() as c:
-                self.send_json(admin_group_analysis(c,phase,group_by,category,pattern,
+                self.send_json(admin_group_analysis(c,phase,group_by,group,pattern,
                                                     score_metric,minimum,maximum))
             return
         if path=='/api/admin/submissions':
@@ -984,9 +1043,6 @@ class Handler(BaseHTTPRequestHandler):
             with db() as c:
                 rawkind=kind.removesuffix('_csv')
                 rows=export_rows(c,rawkind)
-            if kind=='samples':
-                for r in rows:
-                    if 'private_metadata' in r: r['private_metadata']=json.loads(r['private_metadata'])
             if kind.endswith('_csv'):
                 buf=io.StringIO()
                 keys=LEGACY_EXPORT_COLUMNS if kind=='legacy_single_annotations_csv' else SINGLE_EXPORT_COLUMNS
@@ -1195,7 +1251,7 @@ class Handler(BaseHTTPRequestHandler):
             fields=normalize_sample(d)
             with LOCK,db() as c:
                 c.execute('''INSERT INTO samples(sample_id,target_text,audio_url,style_instruction,reference_audio_url,
-                          phase,category,private_metadata,created_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)''', fields)
+                          phase,kind,model,private_metadata,created_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?)''', fields)
             self.send_json({'ok':True,'sample_id':fields[0]},201);return
         if path=='/api/admin/pair':
             auth(self,True)
@@ -1211,7 +1267,7 @@ class Handler(BaseHTTPRequestHandler):
                 for raw in samples:
                     fields=normalize_sample(raw, from_manifest=True)
                     c.execute('''INSERT INTO samples(sample_id,target_text,audio_url,style_instruction,reference_audio_url,
-                                    phase,category,private_metadata,created_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)''',fields)
+                                    phase,kind,model,private_metadata,created_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',fields)
             self.send_json({'ok':True,'imported_samples':len(samples)},201);return
         fail('Không tìm thấy đường dẫn.',404)
 

@@ -17,7 +17,7 @@ def make_sessions(samples, count, seed):
     shuffled = list(samples)
     rng.shuffle(shuffled)
     for sample in shuffled:
-        groups[sample['category_key']].append(sample)
+        groups[sample['kind_model']].append(sample)
 
     sessions = [[] for _ in range(count)]
     totals = [0.0] * count
@@ -48,12 +48,12 @@ def make_sessions(samples, count, seed):
             break
         low_by_category = defaultdict(list)
         for j, sample in enumerate(sessions[low]):
-            low_by_category[sample['category_key']].append((sample['duration_seconds'], j))
+            low_by_category[sample['kind_model']].append((sample['duration_seconds'], j))
         for choices in low_by_category.values():
             choices.sort()
         best = (gap, 0, 0, 0.0)
         for i, heavy in enumerate(sessions[high]):
-            choices = low_by_category[heavy['category_key']]
+            choices = low_by_category[heavy['kind_model']]
             seconds = heavy['duration_seconds']
             center = bisect_left(choices, (seconds-gap/2, 0))
             for light_seconds, j in choices[max(0,center-1):center+1]:
@@ -80,12 +80,12 @@ def evaluator_order(rows, seed, existing):
     # Prefer interleaving categories and avoiding adjacent identical scripts.
     by_category = defaultdict(list)
     for row in rows:
-        by_category[row['category_key']].append(row)
+        by_category[row['kind_model']].append(row)
     order = []
     while by_category:
         previous = order[-1] if order else None
         category = min(by_category, key=lambda key: (
-            previous is not None and previous['category_key'] == key,
+            previous is not None and previous['kind_model'] == key,
             -len(by_category[key]), rng.random()))
         pool = by_category[category]
         index = next((i for i, row in enumerate(pool)

@@ -38,7 +38,7 @@ Sau đó chấm ba tiêu chí **Macro** độc lập bằng số nguyên 0–2:
 
 ## Sử dụng theo vai trò
 
-**Quản trị viên:** nạp audio thật và transcript, chọn `pilot` hoặc `main`, điền **Phân loại** (`category`) trực tiếp hoặc trong [manifest_template.json](manifest_template.json). Audio tham chiếu, chỉ dẫn phong cách và metadata riêng tư chỉ lưu ở dữ liệu nguồn; evaluator không nhìn thấy. Tạo tài khoản riêng cho từng evaluator. Dashboard hiển thị tiến độ, lỗi Micro và trung bình Macro theo Phân loại; bấm evaluator để xem hành vi hoặc **Xem chi tiết** để lọc theo Phân loại, pattern tên sample và điểm. QC trình bày phân bố, mức đồng thuận và độ chênh điểm, không tự suy ra nhãn đúng.
+**Quản trị viên:** nạp audio thật và transcript, chọn `pilot` hoặc `main`, điền `kind` và `model` trực tiếp hoặc trong [manifest_template.json](manifest_template.json). Hệ thống ghép hai trường thành **Phân loại** theo dạng `<kind>_<model>`. Phân loại, audio tham chiếu, chỉ dẫn phong cách và metadata nguồn chỉ hiện với admin. Tạo tài khoản riêng cho từng evaluator. Dashboard hiển thị tiến độ, lỗi Micro và trung bình Macro theo Phân loại; bấm evaluator để xem hành vi hoặc **Xem chi tiết** để lọc theo Phân loại, pattern tên sample và điểm. QC trình bày phân bố, mức đồng thuận và độ chênh điểm, không tự suy ra nhãn đúng.
 
 **Evaluator:** chọn giai đoạn, nghe audio và đối chiếu văn bản mục tiêu. Ba bước là **Micro** (ba nhóm), **Macro** (ba tiêu chí), **Xác nhận**. Bên trái là lưới **Tiến độ** cuộn riêng: xanh pastel = hoàn tất, đỏ = không thể chấm, trắng = chưa gửi/bỏ qua, vàng = đánh dấu. Bấm số để mở lại mẫu và chỉnh sửa phiếu của mình; bản trước được lưu trong lịch sử. Nút cờ cạnh Audio đánh dấu mẫu cần xem lại. Bên phải là **Các bước thực hiện**. Thanh công cụ trái mở bằng nút hamburger và tự đóng khi bấm ra ngoài.
 
@@ -52,11 +52,11 @@ Mọi evaluator nhận cùng tập mẫu trong từng phiên, theo thứ tự ri
 
 ## Dữ liệu, chuyển đổi và xuất
 
-Manifest chỉ có khóa `samples`. Mỗi sample cần `sample_id` duy nhất, `target_text`, `audio_url` là `/media/...` đã upload hoặc URL HTTPS, và `duration` là thời lượng audio tính bằng giây (số JSON lớn hơn 0, tối đa 86400, có thể là số thập phân). Thay `null` trong khung mẫu bằng thời lượng thật, chẳng hạn `12.5`. Các trường bổ sung trong khung mẫu là `phase`, `category`, `reference_audio_url` và `private_metadata`. Import theo giao dịch nguyên tử. File audio nhận WAV, MP3, M4A, OGG, WebM, FLAC, AAC, Opus tối đa 60 MB. JSON tối đa 4 MB mỗi yêu cầu. Kiểm tra header không bảo đảm codec phát được trên mọi trình duyệt.
+Manifest chỉ có khóa `samples`. Mỗi sample cần `sample_id` duy nhất, `target_text`, `audio_url` là `/media/...` đã upload hoặc URL HTTPS, `kind` và `model` là chuỗi không rỗng, và `duration` là thời lượng audio tính bằng giây (số JSON lớn hơn 0, tối đa 86400, có thể là số thập phân). Thay `null` trong khung mẫu bằng thời lượng thật, chẳng hạn `12.5`. Các trường bổ sung trong khung mẫu là `phase`, `reference_audio_url` và `private_metadata`. Import theo giao dịch nguyên tử. File audio nhận WAV, MP3, M4A, OGG, WebM, FLAC, AAC, Opus tối đa 60 MB. JSON tối đa 4 MB mỗi yêu cầu. Kiểm tra header không bảo đảm codec phát được trên mọi trình duyệt.
 
 Khi thêm từng mẫu trực tiếp mà chưa khai báo thời lượng, hệ thống có thể đo WAV hoặc dùng `ffprobe` cho file cục bộ. Nếu không đo được, lịch dùng ước lượng từ transcript.
 
-Trường `category` là cột riêng trong cơ sở dữ liệu và export. Khi nâng cấp cơ sở dữ liệu cũ, ứng dụng điền nó từ `private_metadata.style_id` nếu có giá trị thật; các mẫu còn lại hiển thị “Chưa phân loại”. Dashboard mặc định nhóm theo `category`, nhưng có thể xem theo `style_id`, `script_group` hoặc `style_instruction`.
+Metadata mẫu xuất ra có `kind`, `model` và `kind_model`. Khi nâng cấp dữ liệu cũ, hệ thống lấy `kind` từ metadata `kind`, `kind_id`, `style_id` hoặc phân loại đã lưu, và lấy `model` từ metadata `model`, `tts_model` hoặc `model_id`. Mẫu thiếu một trong hai trường hiển thị “Chưa phân loại”. Dashboard mặc định nhóm theo `kind_model` và có các chế độ xem riêng theo `style_id`, `script_group` hoặc `style_instruction`.
 
 Phiếu Micro/Macro có mã workflow `single_micro_macro`. Phiếu năm điểm lịch sử có mã `single` và được giữ nguyên, xuất riêng dưới `legacy_single_annotations`; chúng không tính vào tiến độ, QC hay Dashboard mới. Export hiện tại có JSONL và CSV ổn định cột; mẫu, lịch sử sửa phiếu và log thao tác cũng xuất được. Không gộp điểm 1–5 cũ với điểm 0–2 mới.
 

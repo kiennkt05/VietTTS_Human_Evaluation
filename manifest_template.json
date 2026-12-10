@@ -5,7 +5,8 @@
       "target_text": "",
       "audio_url": "",
       "phase": "",
-      "category": "",
+      "kind": "",
+      "model": "",
       "duration": null,
       "reference_audio_url": "",
       "private_metadata": {}

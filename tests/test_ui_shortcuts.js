@@ -101,15 +101,17 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.match(panel, /data-progress-index="3"[^>]*disabled/);
   for (const state of ['completed','invalid','flagged']) assert.match(panel, new RegExp('progressCell ' + state));
   app.dashboard = {overall: {sample_count: 1, completed_samples: 0, completed_labels: 0, target_labels: 3, missing_labels: 3},
-    evaluators: [], groups: [{category: 'neutral', sample_count: 1, completed_samples: 0, completed_labels: 0, target_labels: 3, missing_labels: 3, score_means: {}}]};
+    group_by: 'kind_model',
+    evaluators: [], groups: [{group: 'neutral_test-tts', sample_count: 1, completed_samples: 0, completed_labels: 0, target_labels: 3, missing_labels: 3, score_means: {}}]};
   app.dashboardView = 'overview';
   assert.match(fn('dashboardHtml')(), /id="dashboardOpenDetail">Xem chi tiết/);
   assert.match(fn('dashboardHtml')(), /id="dashboardOpenMix">Lịch trộn mẫu/);
-  app.dashboardDetail = {category: '', available_samples: 1, target_annotations: 3,
+  app.dashboardDetail = {group: '', group_by: 'kind_model', available_samples: 1, target_annotations: 3,
     summary: {sample_count: 1, completed_samples: 0, completed_labels: 0, target_labels: 3, missing_labels: 3, score_means: {}, score_distributions: {}, micro_error_counts: {}, micro_no_error_counts: {}, status_counts: {completed: 0, invalid: 0, skipped: 0}},
-    samples: [{sample_id: 'neutral_a', category: 'neutral', status_counts: {completed: 0, invalid: 0, skipped: 0}, score_means: {}, annotations: []}]};
+    samples: [{sample_id: 'neutral_a', group: 'neutral_test-tts', status_counts: {completed: 0, invalid: 0, skipped: 0}, score_means: {}, annotations: []}]};
   app.dashboardView = 'detail';
   assert.match(fn('dashboardHtml')(), /<th>Phân loại<\/th>/);
+  assert.match(fn('dashboardHtml')(), /<option value="neutral_test-tts"/);
   app.dashboardView = 'mixing';
   app.dashboardMix = {session_count: 10, issued: true};
   const mixing = fn('dashboardHtml')();

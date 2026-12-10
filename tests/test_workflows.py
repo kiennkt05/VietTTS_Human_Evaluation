@@ -108,7 +108,7 @@ class WorkflowTests(unittest.TestCase):
     def sample(self, sample_id, audio_url, phase='pilot'):
         return self.request('/api/admin/sample', 'POST',
                             {'sample_id': sample_id, 'target_text': 'Văn bản kiểm tra.',
-                             'audio_url': audio_url, 'phase': phase,
+                             'audio_url': audio_url, 'phase': phase, 'kind': 'speech', 'model': 'test-tts',
                              'private_metadata': {'model_id': 'operator-only'}}, self.admin)
 
     def test_source_validation_and_media_access(self):
@@ -165,6 +165,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(opened['position'], 2)
         self.assertNotIn('sample_id', opened['item'])
         self.assertNotIn('private_metadata', opened['item'])
+        self.assertTrue({'kind','model','kind_model'}.isdisjoint(opened['item']))
         self.assertEqual(self.request('/api/evaluator/flag', 'POST',
                                       {'phase': 'pilot', 'item_token': token, 'flagged': True},
                                       first_cookie)[0], 200)
@@ -199,12 +200,12 @@ class WorkflowTests(unittest.TestCase):
         audio = self.audio_url()
         self.assertEqual(self.request('/api/admin/mixing', 'POST',
                                       {'phase': 'pilot', 'session_count': 1}, self.admin)[0], 200)
-        for sample_id, style, group in [('neutral_a', 'neutral', 'first'),
-                                        ('neutral_b', 'neutral', 'next'),
-                                        ('fast_a', 'fast', 'first')]:
+        for sample_id, style, model, group in [('neutral_a', 'neutral', 'model-a', 'first'),
+                                               ('neutral_b', 'neutral', 'model-a', 'next'),
+                                               ('fast_a', 'fast', 'model-b', 'first')]:
             status, _, _ = self.request('/api/admin/sample', 'POST',
                 {'sample_id': sample_id, 'target_text': 'Văn bản thật.',
-                 'audio_url': audio, 'phase': 'pilot',
+                 'audio_url': audio, 'phase': 'pilot', 'kind': 'speech', 'model': model,
                  'private_metadata': {'style_id': style, 'script_group': group}}, self.admin)
             self.assertEqual(status, 201)
         first_user, first = self.evaluator('dashboardone')
@@ -243,15 +244,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.request('/api/submit', 'POST',
             {'workflow': server.ACTIVE_WORKFLOW, 'item_token': invalid_token, 'status': 'invalid',
              'status_reason': 'Audio không phát được'}, second)[0], 200)
-        status, data, _ = self.request('/api/admin/dashboard?phase=pilot&group_by=style_id', cookie=self.admin)
+        status, data, _ = self.request('/api/admin/dashboard?phase=pilot', cookie=self.admin)
         self.assertEqual(status, 200)
+        self.assertEqual(data['group_by'], 'kind_model')
         self.assertEqual(data['overall']['sample_count'], 3)
         self.assertEqual(data['overall']['completed_labels'], 2)
         self.assertEqual(data['overall']['missing_labels'], 4)
-        groups = {row['category']: row for row in data['groups']}
-        self.assertEqual(groups['neutral']['score_means']['emphasis'], 2)
-        self.assertEqual(groups['neutral']['status_counts']['invalid'], 1)
-        self.assertEqual(groups['fast']['score_means']['emphasis'], 0)
+        groups = {row['group']: row for row in data['groups']}
+        self.assertEqual(groups['speech_model-a']['score_means']['emphasis'], 2)
+        self.assertEqual(groups['speech_model-a']['status_counts']['invalid'], 1)
+        self.assertEqual(groups['speech_model-b']['score_means']['emphasis'], 0)
         evaluator = self.request('/api/admin/dashboard/evaluator?phase=pilot&username=dashboardone',
                                  cookie=self.admin)[1]
         self.assertEqual(evaluator['event_counts']['sample_open'], 2)
@@ -262,9 +264,9 @@ class WorkflowTests(unittest.TestCase):
         evaluator_by_script = self.request('/api/admin/dashboard/evaluator?phase=pilot'
                                            '&username=dashboardone&group_by=script_group',
                                            cookie=self.admin)[1]
-        self.assertEqual({row['category'] for row in evaluator_by_script['categories']}, {'first'})
+        self.assertEqual({row['group'] for row in evaluator_by_script['groups']}, {'first'})
         status, filtered, _ = self.request(
-            '/api/admin/dashboard/group?phase=pilot&group_by=style_id&category=neutral'
+            '/api/admin/dashboard/group?phase=pilot&group=speech_model-a'
             '&pattern=neutral_*&score_metric=emphasis&minimum=2&maximum=2', cookie=self.admin)
         self.assertEqual(status, 200)
         self.assertEqual([row['sample_id'] for row in filtered['samples']], ['neutral_a'])
@@ -272,21 +274,22 @@ class WorkflowTests(unittest.TestCase):
         status, detail, _ = self.request(
             '/api/admin/dashboard/detail?phase=pilot&group_by=style_id', cookie=self.admin)
         self.assertEqual(status, 200)
-        self.assertEqual({row['category'] for row in detail['samples']}, {'neutral', 'fast'})
+        self.assertEqual({row['group'] for row in detail['samples']}, {'neutral', 'fast'})
+        self.assertEqual({row['kind_model'] for row in detail['samples']}, {'speech_model-a','speech_model-b'})
         self.assertEqual(detail['summary']['sample_count'], 3)
         status, detail = self.request(
-            '/api/admin/dashboard/detail?phase=pilot&group_by=style_id&category=neutral',
+            '/api/admin/dashboard/detail?phase=pilot&group=speech_model-a',
             cookie=self.admin)[:2]
         self.assertEqual(status, 200)
         self.assertEqual({row['sample_id'] for row in detail['samples']}, {'neutral_a', 'neutral_b'})
         self.assertEqual(detail['summary']['sample_count'], 2)
-        self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&category=neutral'
+        self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&group=speech_model-a'
                                       '&score_metric=emphasis&maximum=1', cookie=self.admin)[1]['samples'], [])
-        self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&category=neutral'
+        self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&group=speech_model-a'
                                       '&minimum=1', cookie=self.admin)[0], 400)
         by_script = self.request('/api/admin/dashboard?phase=pilot&group_by=script_group',
                                  cookie=self.admin)[1]
-        self.assertEqual({row['category'] for row in by_script['groups']}, {'first', 'next'})
+        self.assertEqual({row['group'] for row in by_script['groups']}, {'first', 'next'})
         self.assertEqual(self.request('/api/admin/dashboard?phase=main', cookie=self.admin)[1]['overall']['sample_count'], 0)
 
     def test_single_validation_statuses_and_drafts(self):
@@ -364,10 +367,10 @@ class WorkflowTests(unittest.TestCase):
     def test_shared_sessions_balance_duration_and_keep_private_orders(self):
         mix_url = '/api/admin/mixing?phase=pilot'
         audio = self.audio_url()
-        categories = {'a': [7, 8, 9], 'b': [7, 8, 9], 'c': [1, 1, 1]}
-        samples = [{'sample_id': f'{category}{i}', 'category': category, 'phase': 'pilot',
+        models = {'a': [7, 8, 9], 'b': [7, 8, 9], 'c': [1, 1, 1]}
+        samples = [{'sample_id': f'{model}{i}', 'kind': 'speech', 'model': model, 'phase': 'pilot',
                     'target_text': f'Kịch bản {i}.', 'audio_url': audio, 'duration': duration}
-                   for category, durations in categories.items() for i, duration in enumerate(durations)]
+                   for model, durations in models.items() for i, duration in enumerate(durations)]
         self.assertEqual(self.request('/api/admin/import','POST',{'samples':samples},self.admin)[0],201)
         default = self.request(mix_url,cookie=self.admin)[1]
         self.assertEqual(default, {'phase':'pilot','session_count':10,'issued':False})
@@ -394,7 +397,7 @@ class WorkflowTests(unittest.TestCase):
             b = [r['sample_id'] for r in second_map if r['session_number']==session]
             self.assertCountEqual(a,b)
             self.assertNotEqual(a,b)
-            self.assertCountEqual([r['category_key'] for r in rows], ['a','b','c'])
+            self.assertCountEqual([r['kind_model'] for r in rows], ['speech_a','speech_b','speech_c'])
             self.assertEqual(sum(r['duration_seconds'] for r in rows),17)
         self.assertEqual([r['source_position'] for r in sorted(first_map,key=lambda x:x['sample_id'])],
                          list(range(1,10)))
@@ -435,15 +438,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(status, 409)
         status, _, _ = self.request('/api/admin/import', 'POST',
                                     {'samples': [{'sample_id': 'transaction_test', 'target_text': 'Text',
-                                                  'audio_url': url, 'duration': 0.1},
+                                                  'audio_url': url, 'duration': 0.1, 'kind': 'speech', 'model': 'tts'},
                                                  {'sample_id': 'bad', 'target_text': 'Text',
-                                                  'audio_url': url}]}, self.admin)
+                                                  'audio_url': url, 'kind': 'speech', 'model': 'tts'}]}, self.admin)
         self.assertEqual(status, 400)
         samples = self.request('/api/admin/data', cookie=self.admin)[1]['samples']
         self.assertNotIn('transaction_test', {sample['sample_id'] for sample in samples})
         status, result, _ = self.request('/api/admin/import', 'POST',
                                          {'samples': [{'sample_id': 'good', 'target_text': 'Text',
-                                                       'audio_url': url, 'duration': 0.1}]}, self.admin)
+                                                       'audio_url': url, 'duration': 0.1,
+                                                       'kind': 'speech', 'model': 'tts'}]}, self.admin)
         self.assertEqual((status, result['imported_samples']), (201, 1))
 
     def test_manifest_template_matches_import_fields(self):
@@ -455,15 +459,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(manifest['samples']), 1)
         sample = manifest['samples'][0]
         self.assertEqual(set(sample), {'sample_id', 'target_text', 'audio_url', 'phase',
-                                       'category', 'duration',
+                                       'kind', 'model', 'duration',
                                        'reference_audio_url', 'private_metadata'})
         self.assertEqual([sample[key] for key in ('sample_id', 'target_text', 'audio_url', 'phase')],
                          ['', '', '', ''])
-        self.assertEqual(sample['category'], '')
+        self.assertEqual((sample['kind'],sample['model']), ('',''))
         self.assertEqual(sample['private_metadata'], {})
         self.assertEqual(self.request('/api/admin/import', 'POST', manifest, self.admin)[0], 400)
         sample.update(sample_id='template_sample', target_text='Văn bản kiểm tra.',
-                      audio_url=self.audio_url(), phase='pilot', category='neutral')
+                      audio_url=self.audio_url(), phase='pilot', kind='  neutral  ', model='tts-v1')
+        for field in ('kind','model'):
+            with self.subTest(missing=field):
+                incomplete = {key:value for key,value in sample.items() if key!=field}
+                incomplete.update(duration=0.1,category='old-only')
+                status, error, _ = self.request('/api/admin/import', 'POST', {'samples':[incomplete]}, self.admin)
+                self.assertEqual(status, 400)
+                self.assertIn(field, error['error'])
         for invalid_duration in (None, 0, -1, True, '0.1', 86401):
             with self.subTest(duration=invalid_duration):
                 sample['duration'] = invalid_duration
@@ -474,23 +485,43 @@ class WorkflowTests(unittest.TestCase):
         status, result, _ = self.request('/api/admin/import', 'POST', manifest, self.admin)
         self.assertEqual((status, result['imported_samples']), (201, 1))
         stored = self.request('/api/admin/data', cookie=self.admin)[1]['samples'][0]
-        self.assertEqual(stored['category'], 'neutral')
+        self.assertEqual((stored['kind'],stored['model'],stored['kind_model']), ('neutral','tts-v1','neutral_tts-v1'))
+        self.assertNotIn('category',stored)
         self.assertEqual(stored['duration_seconds'], 0.1)
+        exported = self.request('/api/admin/export?kind=samples',cookie=self.admin)[1]
+        self.assertEqual(json.loads(exported.splitlines()[0]),stored)
 
-    def test_category_migration_uses_only_existing_style_metadata(self):
+    def test_classification_migration_preserves_issued_orders(self):
         audio = self.audio_url()
-        for sample_id, metadata in [('with_style', {'style_id': 'whisper'}),
-                                    ('without_style', {'model_id': 'actual-source'})]:
+        for sample_id, metadata in [
+            ('with_source', {'style_id':'whisper','tts_model':'tts','generation_model':'text-model'}),
+            ('without_kind', {'model_id':'actual-source'}),
+            ('with_legacy_kind', {'model_id':'tts'}),
+        ]:
             self.assertEqual(self.request('/api/admin/sample', 'POST',
                 {'sample_id': sample_id, 'target_text': 'Văn bản nguồn.', 'audio_url': audio,
-                 'phase': 'pilot', 'private_metadata': metadata}, self.admin)[0], 201)
+                 'phase': 'pilot', 'kind':'temporary','model':'temporary',
+                 'private_metadata': metadata}, self.admin)[0], 201)
+        _, evaluator = self.evaluator('migrationuser')
+        progress_url = '/api/evaluator/progress?phase=pilot'
+        before = self.request(progress_url,cookie=evaluator)[1]
         with server.db() as conn:
-            conn.execute('ALTER TABLE samples DROP COLUMN category')
+            conn.execute('ALTER TABLE samples DROP COLUMN kind')
+            conn.execute('ALTER TABLE samples DROP COLUMN model')
+            conn.execute("ALTER TABLE samples ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+            conn.execute("UPDATE samples SET category='narration' WHERE sample_id='with_legacy_kind'")
+            conn.execute('ALTER TABLE mix_items RENAME COLUMN kind_model TO category_key')
         with contextlib.redirect_stdout(io.StringIO()):
             server.setup()
         samples = {row['sample_id']: row for row in self.request('/api/admin/data', cookie=self.admin)[1]['samples']}
-        self.assertEqual(samples['with_style']['category'], 'whisper')
-        self.assertEqual(samples['without_style']['category'], '')
+        self.assertEqual(samples['with_source']['kind_model'],'whisper_tts')
+        self.assertEqual(samples['with_legacy_kind']['kind_model'],'narration_tts')
+        self.assertEqual(samples['without_kind']['kind_model'],'Chưa phân loại')
+        self.assertNotIn('category',samples['with_legacy_kind'])
+        self.assertEqual(self.request(progress_url,cookie=evaluator)[1],before)
+        with server.db() as conn:
+            groups = dict(conn.execute('SELECT sample_id,kind_model FROM mix_items'))
+        self.assertEqual(groups,{sample_id:row['kind_model'] for sample_id,row in samples.items()})
 
     def test_empty_csv_has_stable_columns(self):
         for kind, columns in [('single_annotations_csv', server.SINGLE_EXPORT_COLUMNS),
