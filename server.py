@@ -135,6 +135,14 @@ def setup():
           duration_seconds INTEGER NOT NULL, UNIQUE(user_id,workflow,item_id)
         );
         CREATE INDEX IF NOT EXISTS idx_submissions_item ON submissions(workflow,item_id,status);
+        CREATE TABLE IF NOT EXISTS review_flags (
+          user_id INTEGER NOT NULL REFERENCES users(id), item_id TEXT NOT NULL REFERENCES samples(sample_id),
+          PRIMARY KEY(user_id,item_id)
+        );
+        CREATE TABLE IF NOT EXISTS submission_revisions (
+          id INTEGER PRIMARY KEY, submission_id INTEGER NOT NULL REFERENCES submissions(id),
+          previous_record TEXT NOT NULL, revised_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)', ('target_annotations','3'))
@@ -259,6 +267,68 @@ def looks_like_audio(content,ext):
 def task_token(user_id,workflow,item_id):
     msg=f'task:{user_id}:{workflow}:{item_id}'.encode('utf-8')
     return hmac.new(_SECRET,msg,hashlib.sha256).hexdigest()
+
+
+def evaluator_item_rows(c,user,phase):
+    if user['role']!='evaluator': fail('Chỉ annotator có thể xem tiến độ.',403)
+    if phase not in PHASES: fail('phase không hợp lệ.')
+    target=get_target(c)
+    rows=c.execute('''SELECT i.sample_id,s.status,
+        EXISTS(SELECT 1 FROM review_flags f WHERE f.user_id=? AND f.item_id=i.sample_id) AS flagged,
+        (SELECT COUNT(*) FROM submissions x WHERE x.workflow='single' AND x.item_id=i.sample_id
+         AND x.status='completed') AS completed_count
+        FROM samples i LEFT JOIN submissions s ON s.user_id=? AND s.workflow='single'
+          AND s.item_id=i.sample_id
+        WHERE i.phase=? ORDER BY i.created_at,i.sample_id''',
+        (user['id'],user['id'],phase)).fetchall()
+    return [{'position':index,'item_token':task_token(user['id'],'single',row['sample_id']),
+             'status':row['status'],'flagged':bool(row['flagged']),
+             'available':bool(row['status']) or row['completed_count']<target}
+            for index,row in enumerate(rows,1)]
+
+
+def item_id_for_token(c,user,phase,token):
+    if not isinstance(token,str) or not re.fullmatch(r'[a-f0-9]{64}',token):
+        fail('Mã mẫu không hợp lệ.')
+    if phase not in PHASES: fail('phase không hợp lệ.')
+    for row in c.execute('SELECT sample_id FROM samples WHERE phase=? ORDER BY created_at,sample_id',(phase,)):
+        if hmac.compare_digest(task_token(user['id'],'single',row['sample_id']),token):
+            return row['sample_id']
+    fail('Mẫu không tồn tại trong giai đoạn này.',404)
+
+
+def evaluator_progress(user,phase):
+    with db() as c:
+        items=evaluator_item_rows(c,user,phase)
+    return {'phase':phase,'completed':sum(x['status'] in ('completed','invalid') for x in items),
+            'total':len(items),'items':items}
+
+
+def open_evaluator_item(user,phase,token):
+    if user['role']!='evaluator': fail('Chỉ annotator có thể mở mẫu.',403)
+    with LOCK,db() as c:
+        item_id=item_id_for_token(c,user,phase,token)
+        items=evaluator_item_rows(c,user,phase)
+        position=next(x['position'] for x in items if x['item_token']==token)
+        entry=items[position-1]
+        submitted=c.execute('''SELECT * FROM submissions WHERE user_id=? AND workflow='single' AND item_id=?''',
+                            (user['id'],item_id)).fetchone()
+        readonly=not entry['available'] and submitted is None
+        if not readonly:
+            now=utcnow()
+            seed=submitted['labels_json'] if submitted else '{}'
+            c.execute('''INSERT OR IGNORE INTO drafts(user_id,workflow,item_id,content,started_at,updated_at)
+                VALUES(?,'single',?,?,?,?)''',(user['id'],item_id,seed,now,now))
+            draft=c.execute('''SELECT content FROM drafts WHERE user_id=? AND workflow='single' AND item_id=?''',
+                            (user['id'],item_id)).fetchone()
+        else:
+            draft=None
+        item=dict(c.execute('''SELECT target_text,audio_url,phase FROM samples WHERE sample_id=?''',
+                            (item_id,)).fetchone())
+    return {'item':item,'task_token':token,'position':position,'total':len(items),
+            'draft':json.loads(draft['content']) if draft else {},
+            'submission':{'status':submitted['status'],'status_reason':submitted['status_reason']}
+                         if submitted else None,'read_only':readonly,'flagged':entry['flagged']}
 
 
 def draft_item_for_token(c,user_id,workflow,token):
@@ -389,6 +459,20 @@ def aggregate(c,phase):
 def export_rows(c,kind):
     if kind=='samples':
         return [dict(x) for x in c.execute('SELECT * FROM samples ORDER BY created_at')]
+    if kind=='submission_revisions':
+        result=[]
+        for x in c.execute('''SELECT r.id AS revision_id,r.previous_record,r.revised_at,u.username
+            FROM submission_revisions r JOIN submissions s ON s.id=r.submission_id
+            JOIN users u ON u.id=s.user_id ORDER BY r.id'''):
+            previous=json.loads(x['previous_record'])
+            labels=json.loads(previous['labels_json'])
+            result.append({'revision_id':x['revision_id'],'username':x['username'],
+                           'sample_id':previous['item_id'],'phase':previous['phase'],
+                           'status':previous['status'],'status_reason':previous['status_reason'],
+                           'started_at':previous['started_at'],'submitted_at':previous['submitted_at'],
+                           'duration_seconds':previous['duration_seconds'],
+                           'revised_at':x['revised_at'],**labels})
+        return result
     result=[]
     for x in c.execute('''SELECT s.*,u.username FROM submissions s JOIN users u ON u.id=s.user_id
                           WHERE s.workflow='single' ORDER BY s.phase,s.item_id,s.submitted_at'''):
@@ -478,6 +562,15 @@ class Handler(BaseHTTPRequestHandler):
             wf=qs.get('workflow',['single'])[0]
             phase=qs.get('phase',['main'])[0]
             self.send_json(queue_next(user,wf,phase));return
+        if path=='/api/evaluator/progress':
+            user=auth(self)
+            phase=qs.get('phase',['main'])[0]
+            self.send_json(evaluator_progress(user,phase));return
+        if path=='/api/evaluator/item':
+            user=auth(self)
+            phase=qs.get('phase',['main'])[0]
+            token=qs.get('token',[''])[0]
+            self.send_json(open_evaluator_item(user,phase,token));return
         if path=='/api/admin/data':
             auth(self,True)
             with db() as c:
@@ -510,7 +603,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/admin/export':
             auth(self,True)
             kind=qs.get('kind',[''])[0]
-            if kind not in {'samples','single_annotations','single_annotations_csv'}:
+            if kind not in {'samples','single_annotations','single_annotations_csv','submission_revisions'}:
                 fail('Export không hợp lệ.')
             with db() as c:
                 rawkind=kind.removesuffix('_csv')
@@ -587,6 +680,21 @@ class Handler(BaseHTTPRequestHandler):
                 digest=hashlib.sha256(cookie['tts_session'].value.encode()).hexdigest()
                 with db() as c: c.execute('DELETE FROM sessions WHERE token_hash=?',(digest,))
             self.send_json({'ok':True},extra={'Set-Cookie':'tts_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});return
+        if path=='/api/evaluator/flag':
+            user=auth(self)
+            if user['role']!='evaluator': fail('Chỉ annotator có thể đánh dấu mẫu.',403)
+            d=body_json(self)
+            flagged=d.get('flagged')
+            if type(flagged) is not bool: fail('flagged phải là true hoặc false.')
+            with LOCK,db() as c:
+                item_id=item_id_for_token(c,user,d.get('phase'),d.get('item_token'))
+                if flagged:
+                    c.execute('INSERT OR IGNORE INTO review_flags(user_id,item_id) VALUES(?,?)',
+                              (user['id'],item_id))
+                else:
+                    c.execute('DELETE FROM review_flags WHERE user_id=? AND item_id=?',
+                              (user['id'],item_id))
+            self.send_json({'ok':True,'flagged':flagged});return
         if path=='/api/draft':
             user=auth(self)
             if user['role']!='evaluator': fail('Chỉ annotator có thể lưu bản nháp.',403)
@@ -601,9 +709,6 @@ class Handler(BaseHTTPRequestHandler):
                 item_id=draft_item_for_token(c,user['id'],wf,d.get('item_token'))
                 exists=c.execute(f'SELECT 1 FROM {table} WHERE {key}=?',(item_id,)).fetchone()
                 if not exists: fail('Item không tồn tại.',404)
-                submitted=c.execute('SELECT 1 FROM submissions WHERE user_id=? AND workflow=? AND item_id=?',
-                                    (user['id'],wf,item_id)).fetchone()
-                if submitted: fail('Phiếu đã được gửi, không thể sửa.',409)
                 timestamp=utcnow()
                 c.execute('''INSERT INTO drafts(user_id,workflow,item_id,content,started_at,updated_at)
                       VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,workflow,item_id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at''',
@@ -622,12 +727,15 @@ class Handler(BaseHTTPRequestHandler):
                 table,key='samples','sample_id'
                 row=c.execute(f'SELECT phase FROM {table} WHERE {key}=?',(item_id,)).fetchone()
                 if not row: fail('Item không tồn tại.',404)
-                old=c.execute('SELECT id FROM submissions WHERE user_id=? AND workflow=? AND item_id=?',
+                old=c.execute('SELECT * FROM submissions WHERE user_id=? AND workflow=? AND item_id=?',
                               (user['id'],wf,item_id)).fetchone()
-                if old: fail('Bạn đã gửi phiếu cho item này.',409)
+                editing=d.get('edit') is True
+                if old and not editing: fail('Phiếu đã có; mở lại mẫu để sửa.',409)
+                if editing and not old: fail('Chưa có phiếu để sửa.',409)
                 completed=c.execute('''SELECT COUNT(*) AS n FROM submissions WHERE workflow=? AND item_id=? AND status='completed' ''',
                                     (wf,item_id)).fetchone()['n']
-                if status=='completed' and completed>=get_target(c):
+                own_completed=old is not None and old['status']=='completed'
+                if status=='completed' and completed-int(own_completed)>=get_target(c):
                     fail('Item đã đủ phiếu hoàn thành; chưa lưu kết quả mới.',409)
                 draft=c.execute('''SELECT started_at FROM drafts WHERE user_id=? AND workflow=? AND item_id=?''',
                                 (user['id'],wf,item_id)).fetchone()
@@ -637,12 +745,20 @@ class Handler(BaseHTTPRequestHandler):
                     t1=datetime.fromisoformat(started);t2=datetime.fromisoformat(submitted)
                     duration=max(0,int((t2-t1).total_seconds()))
                 except Exception: duration=0
-                swap=0
-                c.execute('''INSERT INTO submissions(user_id,workflow,item_id,phase,status,labels_json,display_swapped,
-                      status_reason,started_at,submitted_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
-                      (user['id'],wf,item_id,row['phase'],status,json_dumps(labels),swap,reason,started,submitted,duration))
+                if old:
+                    c.execute('''INSERT INTO submission_revisions(submission_id,previous_record,revised_at)
+                        VALUES(?,?,?)''',(old['id'],json_dumps(dict(old)),submitted))
+                    duration+=old['duration_seconds']
+                    c.execute('''UPDATE submissions SET status=?,labels_json=?,status_reason=?,submitted_at=?,
+                        duration_seconds=? WHERE id=?''',
+                        (status,json_dumps(labels),reason,submitted,duration,old['id']))
+                else:
+                    c.execute('''INSERT INTO submissions(user_id,workflow,item_id,phase,status,labels_json,display_swapped,
+                          status_reason,started_at,submitted_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+                          (user['id'],wf,item_id,row['phase'],status,json_dumps(labels),0,reason,started,submitted,duration))
                 c.execute('DELETE FROM drafts WHERE user_id=? AND workflow=? AND item_id=?',(user['id'],wf,item_id))
-            self.send_json({'ok':True,'status':status,'submitted_at':submitted,'duration_seconds':duration});return
+            self.send_json({'ok':True,'status':status,'submitted_at':submitted,
+                            'duration_seconds':duration,'revised':bool(old)});return
         if path=='/api/admin/users':
             auth(self,True);d=body_json(self)
             username=str(d.get('username','')).strip();password=str(d.get('password',''))

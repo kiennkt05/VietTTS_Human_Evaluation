@@ -144,6 +144,55 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('pair', self.request('/api/admin/quality?phase=pilot', cookie=self.admin)[1])
         self.assertNotIn('pairs', self.request('/api/admin/data', cookie=self.admin)[1])
 
+    def test_progress_flags_and_revision_preserve_ownership(self):
+        audio = self.audio_url()
+        for sample_id in ('first', 'second', 'third'):
+            self.assertEqual(self.sample(sample_id, audio)[0], 201)
+        self.assertEqual(self.sample('main_only', audio, 'main')[0], 201)
+        _, first_cookie = self.evaluator('reviewerone')
+        _, second_cookie = self.evaluator('reviewertwo')
+        progress = self.request('/api/evaluator/progress?phase=pilot', cookie=first_cookie)[1]
+        self.assertEqual((progress['completed'], progress['total']), (0, 3))
+        self.assertEqual([x['position'] for x in progress['items']], [1, 2, 3])
+        self.assertNotIn('sample_id', progress['items'][0])
+        token = progress['items'][1]['item_token']
+        self.assertEqual(self.request('/api/evaluator/item?phase=main&token=' + token,
+                                      cookie=first_cookie)[0], 404)
+        opened = self.request('/api/evaluator/item?phase=pilot&token=' + token,
+                              cookie=first_cookie)[1]
+        self.assertEqual(opened['position'], 2)
+        self.assertNotIn('sample_id', opened['item'])
+        self.assertNotIn('private_metadata', opened['item'])
+        self.assertEqual(self.request('/api/evaluator/flag', 'POST',
+                                      {'phase': 'pilot', 'item_token': token, 'flagged': True},
+                                      first_cookie)[0], 200)
+        self.assertTrue(self.request('/api/evaluator/progress?phase=pilot', cookie=first_cookie)[1]['items'][1]['flagged'])
+        self.assertFalse(self.request('/api/evaluator/progress?phase=pilot', cookie=second_cookie)[1]['items'][1]['flagged'])
+        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + token,
+                                      cookie=second_cookie)[0], 404)
+        labels = {'workflow': 'single', 'item_token': token, 'status': 'completed',
+                  'text_accuracy': 'no_error', 'error_types': [],
+                  **{key: 3 for key in server.SCORES}}
+        self.assertEqual(self.request('/api/submit', 'POST', labels, first_cookie)[0], 200)
+        self.assertEqual(self.request('/api/submit', 'POST', {**labels, 'edit': True}, first_cookie)[0], 409)
+        reopened = self.request('/api/evaluator/item?phase=pilot&token=' + token,
+                                cookie=first_cookie)[1]
+        self.assertEqual(reopened['submission']['status'], 'completed')
+        self.assertEqual(reopened['draft']['naturalness'], 3)
+        self.assertEqual(self.request('/api/submit', 'POST',
+                                      {**labels, 'naturalness': 5, 'edit': True}, first_cookie)[0], 200)
+        current = self.request('/api/admin/export?kind=single_annotations', cookie=self.admin)[1]
+        rows = [json.loads(line) for line in current.decode().splitlines()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['naturalness'], 5)
+        history = self.request('/api/admin/export?kind=submission_revisions', cookie=self.admin)[1]
+        revisions = [json.loads(line) for line in history.decode().splitlines()]
+        self.assertEqual(len(revisions), 1)
+        self.assertEqual(revisions[0]['naturalness'], 3)
+        self.assertEqual(revisions[0]['username'], 'reviewerone')
+        self.assertEqual(self.request('/api/admin/export?kind=submission_revisions', cookie=second_cookie)[0], 403)
+        self.assertEqual(self.request('/api/evaluator/progress?phase=pilot', cookie=first_cookie)[1]['completed'], 1)
+
     def test_single_validation_statuses_and_drafts(self):
         url = self.audio_url()
         self.assertEqual(self.sample('single', url)[0], 201)

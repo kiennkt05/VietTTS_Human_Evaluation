@@ -38,11 +38,14 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   app.item = {target_text: 'Văn bản mục tiêu thật', audio_url: '/media/test.wav', style_instruction: 'Nói nhanh, rõ ràng'};
   app.form = fn('defaultForm')();
   assert.match(fn('dockHtml')(), /♫ Audio/);
+  assert.match(fn('dockHtml')(), /id="flagSample"/);
   assert.match(fn('dockHtml')(), /Văn bản mục tiêu thật/);
   assert.doesNotMatch(fn('dockHtml')(), /Tham chiếu/);
   assert.doesNotMatch(fn('dockHtml')(), /Chỉ dẫn phong cách|Phím tắt/);
   const aside = fn('evaluatorAside')();
   assert.match(aside, /<aside class="card evaluatorAside"/);
+  assert.match(aside, /Các bước thực hiện/);
+  assert.doesNotMatch(aside, />Tiến trình</);
   assert.match(aside, /id="stepTabsContainer"/);
   assert.doesNotMatch(aside, /Nói nhanh, rõ ràng|Chỉ dẫn phong cách/);
   assert.match(aside, /Space/);
@@ -78,7 +81,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(app.form.error_types.length, 4);
   assert.equal(key('b'), true);
   assert.equal(app.form.error_types.length, 3);
-  assert.equal(key('ArrowRight'), true);
+  assert.equal(key('Enter'), true);
   await tick();
   assert.equal(app.step, 1);
   assert.equal(app.substep, 0);
@@ -91,7 +94,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     assert.match(fn('stageContent')(), new RegExp('data-score="' + scoreKeys[i] + '"'));
     assert.equal(key(String(i + 1)), true);
     assert.equal(app.form[scoreKeys[i]], i + 1);
-    if (i < scoreKeys.length - 1) { assert.equal(key('ArrowRight'), true); await tick(); }
+    if (i < scoreKeys.length - 1) { assert.equal(key('Enter'), true); await tick(); }
   }
   assert.equal(key('Tab'), false, 'Tab retains native focus traversal');
   assert.equal(key(' '), true);
