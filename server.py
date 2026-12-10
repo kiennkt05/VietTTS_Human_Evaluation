@@ -39,15 +39,24 @@ LOCK = threading.RLock()
 MAX_UPLOAD = 60 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
 PHASES = {'pilot', 'main'}
-WORKFLOWS = {'single'}
-ACCURACY = {'no_error', 'has_error', 'unsure'}
-ERRORS = {'omission', 'insertion', 'substitution', 'repetition'}
-SCORES = ['pronunciation', 'intonation', 'pacing', 'audio_quality', 'naturalness']
-ANALYSIS_GROUPS = {'style_id', 'script_group', 'style_instruction'}
+ACTIVE_WORKFLOW = 'single_micro_macro'
+LEGACY_WORKFLOW = 'single'
+WORKFLOWS = {ACTIVE_WORKFLOW}
+MICRO_GROUPS = {
+    'reading_pronunciation': {'omission', 'insertion', 'substitution', 'repetition', 'unclear_pronunciation'},
+    'timing': {'wrong_pause', 'pause_duration', 'speed'},
+    'signal': {'distortion', 'volume_jump', 'extraneous_sound'},
+}
+SCORES = ['pause_placement', 'rhythm_speed', 'emphasis']
+ANALYSIS_GROUPS = {'category', 'style_id', 'script_group', 'style_instruction'}
 EVALUATOR_EVENTS = {'audio_play', 'audio_pause', 'step_change'}
 CONFIDENCE = {'low', 'medium', 'high'}
 SINGLE_EXPORT_COLUMNS = ['sample_id','username','workflow','phase','status','status_reason',
-                         'text_accuracy','error_types',*SCORES,'confidence','note',
+                         *MICRO_GROUPS,*SCORES,'confidence','note',
+                         'started_at','submitted_at','duration_seconds']
+LEGACY_EXPORT_COLUMNS = ['sample_id','username','workflow','phase','status','status_reason',
+                         'text_accuracy','error_types','pronunciation','intonation','pacing',
+                         'audio_quality','naturalness','confidence','note',
                          'started_at','submitted_at','duration_seconds']
 USER_RE = re.compile(r'^[a-zA-Z0-9._-]{3,40}$')
 ID_RE = re.compile(r'^[A-Za-z0-9._:-]{1,100}$')
@@ -121,7 +130,8 @@ def setup():
         CREATE TABLE IF NOT EXISTS samples (
           sample_id TEXT PRIMARY KEY, target_text TEXT NOT NULL, audio_url TEXT NOT NULL,
           style_instruction TEXT NOT NULL DEFAULT '', reference_audio_url TEXT NOT NULL DEFAULT '',
-          phase TEXT NOT NULL CHECK(phase IN ('pilot','main')), private_metadata TEXT NOT NULL DEFAULT '{}',
+          phase TEXT NOT NULL CHECK(phase IN ('pilot','main')), category TEXT NOT NULL DEFAULT '',
+          private_metadata TEXT NOT NULL DEFAULT '{}',
           created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS drafts (
@@ -155,6 +165,18 @@ def setup():
         CREATE INDEX IF NOT EXISTS idx_events_user_phase ON evaluator_events(user_id,phase,occurred_at);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
+        if 'workflow' not in {row['name'] for row in c.execute('PRAGMA table_info(evaluator_events)')}:
+            c.execute("ALTER TABLE evaluator_events ADD COLUMN workflow TEXT NOT NULL DEFAULT 'single'")
+        if 'category' not in {row['name'] for row in c.execute('PRAGMA table_info(samples)')}:
+            c.execute("ALTER TABLE samples ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+            for row in c.execute('SELECT sample_id,private_metadata FROM samples').fetchall():
+                try:
+                    value=json.loads(row['private_metadata']).get('style_id')
+                except (ValueError, TypeError, AttributeError):
+                    value=None
+                if isinstance(value,str) and value.strip():
+                    c.execute('UPDATE samples SET category=? WHERE sample_id=?',
+                              (value.strip()[:200],row['sample_id']))
         c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)', ('target_annotations','3'))
         c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)',
                   ('interaction_log_started_at',utcnow()))
@@ -183,7 +205,7 @@ def setup():
 
 
 def get_target(c):
-    return max(1, min(30, int(c.execute('SELECT value FROM settings WHERE key=?', ('target_annotations',)).fetchone()['value'])))
+    return 3
 
 
 def auth(h, admin=False):
@@ -253,7 +275,12 @@ def normalize_sample(o):
     style = (o.get('style_instruction') or '').strip()
     meta = o.get('private_metadata',{})
     if not isinstance(meta,dict): fail('private_metadata phải là object JSON')
-    return (sid,target,audio_url,style,ref,phase,json_dumps(meta),utcnow())
+    if o.get('category') is not None and not isinstance(o['category'],str):
+        fail('category phải là chuỗi.')
+    category=(o.get('category') or '').strip()
+    if not category and isinstance(meta.get('style_id'),str): category=meta['style_id'].strip()
+    if len(category)>200: fail('category tối đa 200 ký tự.')
+    return (sid,target,audio_url,style,ref,phase,category,json_dumps(meta),utcnow())
 
 
 def valid_audio_url(url):
@@ -287,13 +314,13 @@ def evaluator_item_rows(c,user,phase):
     target=get_target(c)
     rows=c.execute('''SELECT i.sample_id,s.status,
         EXISTS(SELECT 1 FROM review_flags f WHERE f.user_id=? AND f.item_id=i.sample_id) AS flagged,
-        (SELECT COUNT(*) FROM submissions x WHERE x.workflow='single' AND x.item_id=i.sample_id
+        (SELECT COUNT(*) FROM submissions x WHERE x.workflow=? AND x.item_id=i.sample_id
          AND x.status='completed') AS completed_count
-        FROM samples i LEFT JOIN submissions s ON s.user_id=? AND s.workflow='single'
+        FROM samples i LEFT JOIN submissions s ON s.user_id=? AND s.workflow=?
           AND s.item_id=i.sample_id
         WHERE i.phase=? ORDER BY i.created_at,i.sample_id''',
-        (user['id'],user['id'],phase)).fetchall()
-    return [{'position':index,'item_token':task_token(user['id'],'single',row['sample_id']),
+        (user['id'],ACTIVE_WORKFLOW,user['id'],ACTIVE_WORKFLOW,phase)).fetchall()
+    return [{'position':index,'item_token':task_token(user['id'],ACTIVE_WORKFLOW,row['sample_id']),
              'status':row['status'],'flagged':bool(row['flagged']),
              'available':bool(row['status']) or row['completed_count']<target}
             for index,row in enumerate(rows,1)]
@@ -304,7 +331,7 @@ def item_id_for_token(c,user,phase,token):
         fail('Mã mẫu không hợp lệ.')
     if phase not in PHASES: fail('phase không hợp lệ.')
     for row in c.execute('SELECT sample_id FROM samples WHERE phase=? ORDER BY created_at,sample_id',(phase,)):
-        if hmac.compare_digest(task_token(user['id'],'single',row['sample_id']),token):
+        if hmac.compare_digest(task_token(user['id'],ACTIVE_WORKFLOW,row['sample_id']),token):
             return row['sample_id']
     fail('Mẫu không tồn tại trong giai đoạn này.',404)
 
@@ -323,22 +350,22 @@ def open_evaluator_item(user,phase,token):
         items=evaluator_item_rows(c,user,phase)
         position=next(x['position'] for x in items if x['item_token']==token)
         entry=items[position-1]
-        submitted=c.execute('''SELECT * FROM submissions WHERE user_id=? AND workflow='single' AND item_id=?''',
-                            (user['id'],item_id)).fetchone()
+        submitted=c.execute('''SELECT * FROM submissions WHERE user_id=? AND workflow=? AND item_id=?''',
+                            (user['id'],ACTIVE_WORKFLOW,item_id)).fetchone()
         readonly=not entry['available'] and submitted is None
         if not readonly:
             now=utcnow()
             seed=submitted['labels_json'] if submitted else '{}'
             c.execute('''INSERT OR IGNORE INTO drafts(user_id,workflow,item_id,content,started_at,updated_at)
-                VALUES(?,'single',?,?,?,?)''',(user['id'],item_id,seed,now,now))
-            draft=c.execute('''SELECT content FROM drafts WHERE user_id=? AND workflow='single' AND item_id=?''',
-                            (user['id'],item_id)).fetchone()
+                VALUES(?,?,?,?,?,?)''',(user['id'],ACTIVE_WORKFLOW,item_id,seed,now,now))
+            draft=c.execute('''SELECT content FROM drafts WHERE user_id=? AND workflow=? AND item_id=?''',
+                            (user['id'],ACTIVE_WORKFLOW,item_id)).fetchone()
         else:
             draft=None
         item=dict(c.execute('''SELECT target_text,audio_url,phase FROM samples WHERE sample_id=?''',
                             (item_id,)).fetchone())
-        c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,event_type,step,occurred_at)
-            VALUES(?,?,?,?,?,?)''',(user['id'],item_id,phase,'sample_open',None,utcnow()))
+        c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,workflow,event_type,step,occurred_at)
+            VALUES(?,?,?,?,?,?,?)''',(user['id'],item_id,phase,ACTIVE_WORKFLOW,'sample_open',None,utcnow()))
     return {'item':item,'task_token':token,'position':position,'total':len(items),
             'draft':json.loads(draft['content']) if draft else {},
             'submission':{'status':submitted['status'],'status_reason':submitted['status_reason']}
@@ -403,24 +430,25 @@ def normalize_submission(user,payload):
     if len(status_reason)>2000: fail('Lý do quá dài.')
     labels={}
     if status=='completed':
-        if 'expressiveness' in payload: fail('Single Audio hiện chỉ có năm điểm; không nhận expressiveness.')
+        if any(key in payload for key in ('text_accuracy','error_types','pronunciation',
+                                          'intonation','pacing','audio_quality','naturalness',
+                                          'expressiveness')):
+            fail('Phiếu này dùng rubric Micro/Macro; không nhận trường của rubric cũ.')
         confidence = payload.get('confidence')
         if confidence is not None and confidence!='' and (not isinstance(confidence,str) or confidence not in CONFIDENCE):
             fail('confidence phải là low, medium, high hoặc để trống')
         labels['confidence'] = confidence or None
         labels['note']=str(payload.get('note') or '').strip()[:4000]
-        acc=payload.get('text_accuracy')
-        if not isinstance(acc,str) or acc not in ACCURACY: fail('Single: cần chọn text accuracy.')
-        errors=payload.get('error_types',[])
-        if not isinstance(errors,list) or any(not isinstance(x,str) or x not in ERRORS for x in errors): fail('Loại lỗi Single không hợp lệ.')
-        if acc=='has_error' and not errors: fail('Single: has_error phải chọn ít nhất một loại lỗi.')
-        if acc!='has_error' and errors: fail('Single: không chọn loại lỗi khi no_error/unsure.')
-        labels['text_accuracy']=acc
-        labels['error_types']=list(dict.fromkeys(errors))
+        for group, choices in MICRO_GROUPS.items():
+            values=payload.get(group)
+            if not isinstance(values,list) or any(type(value) is not str or value not in choices
+                                                    for value in values):
+                fail('Micro: cần hoàn tất nhóm '+group+' bằng danh sách lỗi hoặc Không có lỗi.')
+            labels[group]=list(dict.fromkeys(values))
         for score in SCORES:
             val=payload.get(score)
-            if type(val) is not int or not (1<=val<=5):
-                fail('Single: '+score+' phải là số nguyên từ 1 đến 5.')
+            if type(val) is not int or not (0<=val<=2):
+                fail('Macro: '+score+' phải là số nguyên từ 0 đến 2.')
             labels[score]=val
     else:
         confidence=payload.get('confidence')
@@ -435,8 +463,8 @@ def all_status(c,phase):
       SUM(CASE WHEN s.status='completed' THEN 1 ELSE 0 END) AS done,
       SUM(CASE WHEN s.status='invalid' THEN 1 ELSE 0 END) AS invalid,
       SUM(CASE WHEN s.status='skipped' THEN 1 ELSE 0 END) AS skipped
-      FROM samples i LEFT JOIN submissions s ON s.workflow='single' AND s.item_id=i.sample_id
-      WHERE i.phase=? GROUP BY i.sample_id ORDER BY i.created_at,i.sample_id''',(phase,)).fetchall()
+      FROM samples i LEFT JOIN submissions s ON s.workflow=? AND s.item_id=i.sample_id
+      WHERE i.phase=? GROUP BY i.sample_id ORDER BY i.created_at,i.sample_id''',(ACTIVE_WORKFLOW,phase)).fetchall()
     return [{**dict(x),'done':x['done'] or 0,'invalid':x['invalid'] or 0,
              'skipped':x['skipped'] or 0} for x in rows]
 
@@ -445,7 +473,7 @@ def aggregate(c,phase):
     target=get_target(c)
     states=all_status(c,phase)
     rows=c.execute('''SELECT status,labels_json,item_id FROM submissions
-                      WHERE workflow='single' AND phase=?''',(phase,)).fetchall()
+                      WHERE workflow=? AND phase=?''',(ACTIVE_WORKFLOW,phase)).fetchall()
     completed=[json.loads(x['labels_json']) for x in rows if x['status']=='completed']
     grouped={}
     for x in rows:
@@ -460,37 +488,41 @@ def aggregate(c,phase):
         'needs_labels':sum(max(0,target-x['done']) for x in states),
         'status_counts':{k:sum(x['status']==k for x in rows) for k in ('completed','invalid','skipped')},
         'score_means':{s:round(sum(x[s] for x in completed)/len(completed),3) if completed else None for s in SCORES},
-        'score_distributions':{s:{str(v):sum(x[s]==v for x in completed) for v in range(1,6)} for s in SCORES},
-        'text_accuracy':{k:sum(x['text_accuracy']==k for x in completed) for k in ACCURACY},
-        'error_types':{k:sum(k in x['error_types'] for x in completed) for k in sorted(ERRORS)},
+        'score_distributions':{s:{str(v):sum(x[s]==v for x in completed) for v in range(3)} for s in SCORES},
+        'micro_error_counts':{group:{choice:sum(choice in x[group] for x in completed)
+                                     for choice in sorted(choices)}
+                              for group,choices in MICRO_GROUPS.items()},
+        'micro_no_error_counts':{group:sum(not x[group] for x in completed) for group in MICRO_GROUPS},
         'items_with_3_labels':sum(len(v)>=3 for v in grouped.values()),
-        'text_accuracy_full_agreement_at_3':sum(len(v)>=3 and len({t['text_accuracy'] for t in v})==1 for v in grouped.values()),
+        'micro_full_agreement_at_3':{group:sum(len(v)>=3 and len({tuple(sorted(t[group])) for t in v})==1
+                                                 for v in grouped.values()) for group in MICRO_GROUPS},
         'score_average_spread':{s:round(sum(max(t[s] for t in v)-min(t[s] for t in v) for v in repeated)/len(repeated),3) if repeated else None for s in SCORES},
     }
     return {'phase':phase,'target_annotations':target,'single':data}
 
 
-def analysis_context(c,phase,group_by='style_id'):
+def analysis_context(c,phase,group_by='category'):
     if phase not in PHASES: fail('phase không hợp lệ.')
     if group_by not in ANALYSIS_GROUPS: fail('Phân loại không hợp lệ.')
     samples=[]
-    for row in c.execute('SELECT sample_id,phase,style_instruction,private_metadata FROM samples WHERE phase=? ORDER BY created_at,sample_id',(phase,)):
+    for row in c.execute('SELECT sample_id,phase,style_instruction,category,private_metadata FROM samples WHERE phase=? ORDER BY created_at,sample_id',(phase,)):
         sample=dict(row)
         metadata=json.loads(sample.pop('private_metadata'))
-        raw=sample['style_instruction'] if group_by=='style_instruction' else metadata.get(group_by)
+        raw=sample[group_by] if group_by in {'category','style_instruction'} else metadata.get(group_by)
         sample['category']=str(raw).strip()[:200] if raw is not None and str(raw).strip() else 'Chưa phân loại'
         samples.append(sample)
     submissions=[]
     for row in c.execute('''SELECT s.*,u.username FROM submissions s JOIN users u ON u.id=s.user_id
-        WHERE s.workflow='single' AND s.phase=? ORDER BY s.submitted_at,s.id''',(phase,)):
+        WHERE s.workflow=? AND s.phase=? ORDER BY s.submitted_at,s.id''',(ACTIVE_WORKFLOW,phase)):
         submission=dict(row)
         submission['labels']=json.loads(submission.pop('labels_json'))
         submissions.append(submission)
     events=[dict(row) for row in c.execute('''SELECT e.user_id,e.item_id,e.event_type,e.step,e.occurred_at,
         u.username FROM evaluator_events e JOIN users u ON u.id=e.user_id
-        WHERE e.phase=? ORDER BY e.occurred_at,e.id''',(phase,))]
+        WHERE e.phase=? AND e.workflow=? ORDER BY e.occurred_at,e.id''',(phase,ACTIVE_WORKFLOW))]
     revisions=Counter(row['username'] for row in c.execute('''SELECT u.username FROM submission_revisions r
-        JOIN submissions s ON s.id=r.submission_id JOIN users u ON u.id=s.user_id WHERE s.phase=?''',(phase,)))
+        JOIN submissions s ON s.id=r.submission_id JOIN users u ON u.id=s.user_id
+        WHERE s.phase=? AND s.workflow=?''',(phase,ACTIVE_WORKFLOW)))
     flags=Counter(row['username'] for row in c.execute('''SELECT u.username FROM review_flags f
         JOIN users u ON u.id=f.user_id JOIN samples i ON i.sample_id=f.item_id
         WHERE i.phase=?''',(phase,)))
@@ -518,11 +550,12 @@ def analysis_stats(samples,submissions,target):
                          for status in ('completed','invalid','skipped')},
         'score_means':{key:analysis_mean([row['labels'][key] for row in completed]) for key in SCORES},
         'score_distributions':{key:{str(n):sum(row['labels'][key]==n for row in completed)
-                                    for n in range(1,6)} for key in SCORES},
-        'text_accuracy':{key:sum(row['labels']['text_accuracy']==key for row in completed)
-                         for key in ('no_error','has_error','unsure')},
-        'error_types':{key:sum(key in row['labels']['error_types'] for row in completed)
-                       for key in sorted(ERRORS)},
+                                    for n in range(3)} for key in SCORES},
+        'micro_error_counts':{group:{choice:sum(choice in row['labels'][group] for row in completed)
+                                     for choice in sorted(choices)}
+                              for group,choices in MICRO_GROUPS.items()},
+        'micro_no_error_counts':{group:sum(not row['labels'][group] for row in completed)
+                                 for group in MICRO_GROUPS},
         'confidence':{key:sum(row['labels'].get('confidence')==key for row in completed)
                       for key in ('low','medium','high')},
     }
@@ -555,7 +588,7 @@ def admin_dashboard(c,phase,group_by):
             'groups':groups,'evaluators':evaluators}
 
 
-def admin_evaluator_analysis(c,phase,username,group_by='style_id'):
+def admin_evaluator_analysis(c,phase,username,group_by='category'):
     context=analysis_context(c,phase,group_by)
     user=next((row for row in context['users'] if row['username']==username),None)
     if user is None: fail('Evaluator không tồn tại.',404)
@@ -593,8 +626,8 @@ def admin_group_analysis(c,phase,group_by,category,pattern,score_metric,minimum,
     if score_metric and score_metric not in SCORES: fail('Tiêu chí điểm không hợp lệ.')
     if (minimum is not None or maximum is not None) and not score_metric:
         fail('Chọn tiêu chí trước khi lọc điểm.')
-    if minimum is not None and (minimum<1 or minimum>5): fail('Điểm tối thiểu không hợp lệ.')
-    if maximum is not None and (maximum<1 or maximum>5): fail('Điểm tối đa không hợp lệ.')
+    if minimum is not None and (minimum<0 or minimum>2): fail('Điểm tối thiểu không hợp lệ.')
+    if maximum is not None and (maximum<0 or maximum>2): fail('Điểm tối đa không hợp lệ.')
     if minimum is not None and maximum is not None and minimum>maximum: fail('Khoảng điểm không hợp lệ.')
     categories={sample['category'] for sample in context['samples']}
     if category and category not in categories: fail('Phân loại không tồn tại trong giai đoạn này.',404)
@@ -623,7 +656,7 @@ def admin_group_analysis(c,phase,group_by,category,pattern,score_metric,minimum,
         sample_rows.append({'sample_id':sample['sample_id'],'category':sample['category'],
                             'status_counts':stats['status_counts'],
                             'score_means':stats['score_means'],
-                            'text_accuracy':stats['text_accuracy'],
+                            'micro_error_counts':stats['micro_error_counts'],
                             'annotations':[{'username':row['username'],'status':row['status'],
                                 'status_reason':row['status_reason'],'labels':row['labels'],
                                 'submitted_at':row['submitted_at']} for row in rows]})
@@ -640,7 +673,7 @@ def export_rows(c,kind):
         return [dict(x) for x in c.execute('SELECT * FROM samples ORDER BY created_at')]
     if kind=='evaluator_events':
         return [dict(row) for row in c.execute('''SELECT u.username,e.item_id AS sample_id,e.phase,
-            e.event_type,e.step,e.occurred_at FROM evaluator_events e
+            e.workflow,e.event_type,e.step,e.occurred_at FROM evaluator_events e
             JOIN users u ON u.id=e.user_id ORDER BY e.id''')]
     if kind=='submission_revisions':
         result=[]
@@ -651,14 +684,16 @@ def export_rows(c,kind):
             labels=json.loads(previous['labels_json'])
             result.append({'revision_id':x['revision_id'],'username':x['username'],
                            'sample_id':previous['item_id'],'phase':previous['phase'],
+                           'workflow':previous['workflow'],
                            'status':previous['status'],'status_reason':previous['status_reason'],
                            'started_at':previous['started_at'],'submitted_at':previous['submitted_at'],
                            'duration_seconds':previous['duration_seconds'],
                            'revised_at':x['revised_at'],**labels})
         return result
     result=[]
+    workflow = LEGACY_WORKFLOW if kind=='legacy_single_annotations' else ACTIVE_WORKFLOW
     for x in c.execute('''SELECT s.*,u.username FROM submissions s JOIN users u ON u.id=s.user_id
-                          WHERE s.workflow='single' ORDER BY s.phase,s.item_id,s.submitted_at'''):
+                          WHERE s.workflow=? ORDER BY s.phase,s.item_id,s.submitted_at''',(workflow,)):
         d=dict(x)
         labels=json.loads(d.pop('labels_json'))
         d.pop('user_id',None)
@@ -742,7 +777,7 @@ class Handler(BaseHTTPRequestHandler):
             user=auth(self);self.send_json({'user':user});return
         if path=='/api/next':
             user=auth(self)
-            wf=qs.get('workflow',['single'])[0]
+            wf=qs.get('workflow',[ACTIVE_WORKFLOW])[0]
             phase=qs.get('phase',['main'])[0]
             self.send_json(queue_next(user,wf,phase));return
         if path=='/api/evaluator/progress':
@@ -776,20 +811,20 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/admin/dashboard':
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
-            group_by=qs.get('group_by',['style_id'])[0]
+            group_by=qs.get('group_by',['category'])[0]
             with db() as c: self.send_json(admin_dashboard(c,phase,group_by))
             return
         if path=='/api/admin/dashboard/evaluator':
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
             username=qs.get('username',[''])[0]
-            group_by=qs.get('group_by',['style_id'])[0]
+            group_by=qs.get('group_by',['category'])[0]
             with db() as c: self.send_json(admin_evaluator_analysis(c,phase,username,group_by))
             return
         if path in ('/api/admin/dashboard/detail','/api/admin/dashboard/group'):
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
-            group_by=qs.get('group_by',['style_id'])[0]
+            group_by=qs.get('group_by',['category'])[0]
             category=qs.get('category',[''])[0]
             pattern=qs.get('pattern',[''])[0]
             score_metric=qs.get('score_metric',[''])[0]
@@ -808,13 +843,14 @@ class Handler(BaseHTTPRequestHandler):
             with db() as c:
                 rows=[]
                 for x in c.execute('''SELECT s.*,u.username FROM submissions s JOIN users u ON u.id=s.user_id
-                                      WHERE s.phase=? AND s.workflow='single' ORDER BY s.submitted_at DESC''',(phase,)):
+                                      WHERE s.phase=? AND s.workflow=? ORDER BY s.submitted_at DESC''',(phase,ACTIVE_WORKFLOW)):
                     item=dict(x);item.pop('user_id');item['labels']=json.loads(item.pop('labels_json'));rows.append(item)
             self.send_json({'submissions':rows});return
         if path=='/api/admin/export':
             auth(self,True)
             kind=qs.get('kind',[''])[0]
             if kind not in {'samples','single_annotations','single_annotations_csv',
+                            'legacy_single_annotations','legacy_single_annotations_csv',
                             'submission_revisions','evaluator_events'}:
                 fail('Export không hợp lệ.')
             with db() as c:
@@ -825,7 +861,7 @@ class Handler(BaseHTTPRequestHandler):
                     if 'private_metadata' in r: r['private_metadata']=json.loads(r['private_metadata'])
             if kind.endswith('_csv'):
                 buf=io.StringIO()
-                keys=SINGLE_EXPORT_COLUMNS
+                keys=LEGACY_EXPORT_COLUMNS if kind=='legacy_single_annotations_csv' else SINGLE_EXPORT_COLUMNS
                 w=csv.DictWriter(buf,fieldnames=keys,extrasaction='ignore');w.writeheader()
                 for row in rows: w.writerow({k:json_dumps(v) if isinstance(v,(list,dict)) else v for k,v in row.items()})
                 data=('\ufeff'+buf.getvalue()).encode('utf-8')
@@ -919,8 +955,8 @@ class Handler(BaseHTTPRequestHandler):
             elif step is not None: fail('Thao tác audio không có bước.')
             with LOCK,db() as c:
                 item_id=item_id_for_token(c,user,d.get('phase'),d.get('item_token'))
-                c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,event_type,step,occurred_at)
-                    VALUES(?,?,?,?,?,?)''',(user['id'],item_id,d['phase'],event_type,step,utcnow()))
+                c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,workflow,event_type,step,occurred_at)
+                    VALUES(?,?,?,?,?,?,?)''',(user['id'],item_id,d['phase'],ACTIVE_WORKFLOW,event_type,step,utcnow()))
             self.send_json({'ok':True});return
         if path=='/api/draft':
             user=auth(self)
@@ -998,11 +1034,8 @@ class Handler(BaseHTTPRequestHandler):
                           (username,pw_hash(password),role,utcnow()))
             self.send_json({'ok':True,'username':username},201);return
         if path=='/api/admin/target':
-            auth(self,True);d=body_json(self)
-            n=d.get('target_annotations')
-            if type(n) is not int or not (1<=n<=30): fail('Số nhãn mục tiêu phải là số nguyên 1–30.')
-            with db() as c: c.execute('UPDATE settings SET value=? WHERE key=?',(str(n),'target_annotations'))
-            self.send_json({'ok':True,'target_annotations':n});return
+            auth(self,True)
+            fail('Giao thức nghiên cứu hiện tại cố định ba evaluator độc lập cho mỗi sample.',409)
         if path=='/api/admin/upload':
             auth(self,True)
             filename=qs.get('filename',['audio.wav'])[0]
@@ -1020,7 +1053,7 @@ class Handler(BaseHTTPRequestHandler):
             fields=normalize_sample(d)
             with db() as c:
                 c.execute('''INSERT INTO samples(sample_id,target_text,audio_url,style_instruction,reference_audio_url,
-                             phase,private_metadata,created_at) VALUES(?,?,?,?,?,?,?,?)''', fields)
+                          phase,category,private_metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)''', fields)
             self.send_json({'ok':True,'sample_id':fields[0]},201);return
         if path=='/api/admin/pair':
             auth(self,True)
@@ -1036,7 +1069,7 @@ class Handler(BaseHTTPRequestHandler):
                 for raw in samples:
                     fields=normalize_sample(raw)
                     c.execute('''INSERT INTO samples(sample_id,target_text,audio_url,style_instruction,reference_audio_url,
-                                    phase,private_metadata,created_at) VALUES(?,?,?,?,?,?,?,?)''',fields)
+                                    phase,category,private_metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)''',fields)
             self.send_json({'ok':True,'imported_samples':len(samples)},201);return
         fail('Không tìm thấy đường dẫn.',404)
 

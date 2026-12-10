@@ -170,25 +170,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(self.request('/api/evaluator/progress?phase=pilot', cookie=second_cookie)[1]['items'][1]['flagged'])
         self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + token,
                                       cookie=second_cookie)[0], 404)
-        labels = {'workflow': 'single', 'item_token': token, 'status': 'completed',
-                  'text_accuracy': 'no_error', 'error_types': [],
-                  **{key: 3 for key in server.SCORES}}
+        labels = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': token, 'status': 'completed',
+                  **{key: [] for key in server.MICRO_GROUPS},
+                  **{key: 1 for key in server.SCORES}}
         self.assertEqual(self.request('/api/submit', 'POST', labels, first_cookie)[0], 200)
         self.assertEqual(self.request('/api/submit', 'POST', {**labels, 'edit': True}, first_cookie)[0], 409)
         reopened = self.request('/api/evaluator/item?phase=pilot&token=' + token,
                                 cookie=first_cookie)[1]
         self.assertEqual(reopened['submission']['status'], 'completed')
-        self.assertEqual(reopened['draft']['naturalness'], 3)
+        self.assertEqual(reopened['draft']['emphasis'], 1)
         self.assertEqual(self.request('/api/submit', 'POST',
-                                      {**labels, 'naturalness': 5, 'edit': True}, first_cookie)[0], 200)
+                                      {**labels, 'emphasis': 2, 'edit': True}, first_cookie)[0], 200)
         current = self.request('/api/admin/export?kind=single_annotations', cookie=self.admin)[1]
         rows = [json.loads(line) for line in current.decode().splitlines()]
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]['naturalness'], 5)
+        self.assertEqual(rows[0]['emphasis'], 2)
         history = self.request('/api/admin/export?kind=submission_revisions', cookie=self.admin)[1]
         revisions = [json.loads(line) for line in history.decode().splitlines()]
         self.assertEqual(len(revisions), 1)
-        self.assertEqual(revisions[0]['naturalness'], 3)
+        self.assertEqual(revisions[0]['emphasis'], 1)
         self.assertEqual(revisions[0]['username'], 'reviewerone')
         self.assertEqual(self.request('/api/admin/export?kind=submission_revisions', cookie=second_cookie)[0], 403)
         self.assertEqual(self.request('/api/evaluator/progress?phase=pilot', cookie=first_cookie)[1]['completed'], 1)
@@ -206,7 +206,7 @@ class WorkflowTests(unittest.TestCase):
         first_user, first = self.evaluator('dashboardone')
         second_user, second = self.evaluator('dashboardtwo')
         self.assertEqual(self.request('/api/admin/dashboard?phase=pilot', cookie=first)[0], 403)
-        tokens = {name: server.task_token(first_user['id'], 'single', name)
+        tokens = {name: server.task_token(first_user['id'], server.ACTIVE_WORKFLOW, name)
                   for name in ('neutral_a', 'neutral_b', 'fast_a')}
         token = tokens['neutral_a']
         self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + token, cookie=first)[0], 200)
@@ -223,9 +223,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual({row['event_type'] for row in event_rows},
                          {'sample_open', 'audio_play', 'step_change'})
         self.assertEqual(self.request('/api/admin/export?kind=evaluator_events', cookie=first)[0], 403)
-        labels = {'workflow': 'single', 'status': 'completed',
-                  'text_accuracy': 'no_error', 'error_types': []}
-        for name, value in [('neutral_a', 4), ('fast_a', 2)]:
+        labels = {'workflow': server.ACTIVE_WORKFLOW, 'status': 'completed',
+                  **{key: [] for key in server.MICRO_GROUPS}}
+        for name, value in [('neutral_a', 2), ('fast_a', 0)]:
             item_token = tokens[name]
             if name != 'neutral_a':
                 self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + item_token,
@@ -233,11 +233,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.request('/api/submit', 'POST',
                 {**labels, 'item_token': item_token,
                  **{key: value for key in server.SCORES}}, first)[0], 200)
-        invalid_token = server.task_token(second_user['id'], 'single', 'neutral_b')
+        invalid_token = server.task_token(second_user['id'], server.ACTIVE_WORKFLOW, 'neutral_b')
         self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + invalid_token,
                                       cookie=second)[0], 200)
         self.assertEqual(self.request('/api/submit', 'POST',
-            {'workflow': 'single', 'item_token': invalid_token, 'status': 'invalid',
+            {'workflow': server.ACTIVE_WORKFLOW, 'item_token': invalid_token, 'status': 'invalid',
              'status_reason': 'Audio không phát được'}, second)[0], 200)
         status, data, _ = self.request('/api/admin/dashboard?phase=pilot&group_by=style_id', cookie=self.admin)
         self.assertEqual(status, 200)
@@ -245,9 +245,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(data['overall']['completed_labels'], 2)
         self.assertEqual(data['overall']['missing_labels'], 7)
         groups = {row['category']: row for row in data['groups']}
-        self.assertEqual(groups['neutral']['score_means']['naturalness'], 4)
+        self.assertEqual(groups['neutral']['score_means']['emphasis'], 2)
         self.assertEqual(groups['neutral']['status_counts']['invalid'], 1)
-        self.assertEqual(groups['fast']['score_means']['naturalness'], 2)
+        self.assertEqual(groups['fast']['score_means']['emphasis'], 0)
         evaluator = self.request('/api/admin/dashboard/evaluator?phase=pilot&username=dashboardone',
                                  cookie=self.admin)[1]
         self.assertEqual(evaluator['event_counts']['sample_open'], 2)
@@ -261,7 +261,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual({row['category'] for row in evaluator_by_script['categories']}, {'first'})
         status, filtered, _ = self.request(
             '/api/admin/dashboard/group?phase=pilot&group_by=style_id&category=neutral'
-            '&pattern=neutral_*&score_metric=naturalness&minimum=4&maximum=5', cookie=self.admin)
+            '&pattern=neutral_*&score_metric=emphasis&minimum=2&maximum=2', cookie=self.admin)
         self.assertEqual(status, 200)
         self.assertEqual([row['sample_id'] for row in filtered['samples']], ['neutral_a'])
         self.assertEqual(filtered['summary']['completed_labels'], 1)
@@ -277,9 +277,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual({row['sample_id'] for row in detail['samples']}, {'neutral_a', 'neutral_b'})
         self.assertEqual(detail['summary']['sample_count'], 2)
         self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&category=neutral'
-                                      '&score_metric=naturalness&minimum=5', cookie=self.admin)[1]['samples'], [])
+                                      '&score_metric=emphasis&maximum=1', cookie=self.admin)[1]['samples'], [])
         self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&category=neutral'
-                                      '&minimum=4', cookie=self.admin)[0], 400)
+                                      '&minimum=1', cookie=self.admin)[0], 400)
         by_script = self.request('/api/admin/dashboard?phase=pilot&group_by=script_group',
                                  cookie=self.admin)[1]
         self.assertEqual({row['category'] for row in by_script['groups']}, {'first', 'next'})
@@ -289,7 +289,7 @@ class WorkflowTests(unittest.TestCase):
         url = self.audio_url()
         self.assertEqual(self.sample('single', url)[0], 201)
         user, cookie = self.evaluator('personone')
-        status, queue, _ = self.request('/api/next?workflow=single&phase=pilot', cookie=cookie)
+        status, queue, _ = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=cookie)
         self.assertEqual(status, 200)
         self.assertNotIn('sample_id', queue['item'])
         self.assertNotIn('reference_audio_url', queue['item'])
@@ -297,26 +297,26 @@ class WorkflowTests(unittest.TestCase):
         token = queue['task_token']
         self.assertEqual(self.request('/api/admin/export?kind=samples', cookie=cookie)[0], 403)
         self.assertEqual(self.request('/api/draft', 'POST',
-                                      {'workflow': 'single', 'item_token': token,
-                                       'content': {'text_accuracy': 'has_error', 'note': 'resume'}}, cookie)[0], 200)
-        self.assertEqual(self.request('/api/next?workflow=single&phase=pilot', cookie=cookie)[1]['draft']['note'], 'resume')
-        self.assertEqual(server.SCORES, ['pronunciation', 'intonation', 'pacing', 'audio_quality', 'naturalness'])
-        scores = {key: 3 for key in server.SCORES}
-        base = {'workflow': 'single', 'item_token': token, 'status': 'completed',
-                'text_accuracy': 'has_error', **scores}
-        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'error_types': []}, cookie)[0], 400)
-        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'error_types': ['omission'], 'expressiveness': 5}, cookie)[0], 400)
-        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'error_types': ['omission'], 'naturalness': None}, cookie)[0], 400)
-        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'error_types': [{}]}, cookie)[0], 400)
-        self.assertEqual(self.request('/api/submit', 'POST',
-                                      {**base, 'error_types': ['omission'], 'confidence': 'high'}, cookie)[0], 200)
-        self.assertEqual(self.request('/api/submit', 'POST',
-                                      {**base, 'error_types': ['omission']}, cookie)[0], 409)
+                                      {'workflow': server.ACTIVE_WORKFLOW, 'item_token': token,
+                                       'content': {'reading_pronunciation': ['omission'], 'note': 'resume'}}, cookie)[0], 200)
+        self.assertEqual(self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=cookie)[1]['draft']['note'], 'resume')
+        self.assertEqual(server.SCORES, ['pause_placement', 'rhythm_speed', 'emphasis'])
+        scores = {key: 1 for key in server.SCORES}
+        base = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': token, 'status': 'completed',
+                'reading_pronunciation': ['omission'], 'timing': [], 'signal': [], **scores}
+        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'timing': None}, cookie)[0], 400)
+        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'expressiveness': 5}, cookie)[0], 400)
+        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'emphasis': None}, cookie)[0], 400)
+        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'signal': [{}]}, cookie)[0], 400)
+        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'signal': ['omission']}, cookie)[0], 400)
+        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'emphasis': 3}, cookie)[0], 400)
+        self.assertEqual(self.request('/api/submit', 'POST', {**base, 'confidence': 'high'}, cookie)[0], 200)
+        self.assertEqual(self.request('/api/submit', 'POST', base, cookie)[0], 409)
         for name, status_name in [('persontwo', 'invalid'), ('personthree', 'skipped')]:
             _, other = self.evaluator(name)
-            queue = self.request('/api/next?workflow=single&phase=pilot', cookie=other)[1]
+            queue = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=other)[1]
             status, _, _ = self.request('/api/submit', 'POST',
-                                        {'workflow': 'single', 'item_token': queue['task_token'],
+                                        {'workflow': server.ACTIVE_WORKFLOW, 'item_token': queue['task_token'],
                                          'status': status_name, 'status_reason': 'test reason',
                                          'confidence': 'low'}, other)
             self.assertEqual(status, 200)
@@ -326,6 +326,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(raw.splitlines()), 3)
         completed = [json.loads(line) for line in raw.splitlines() if b'"status":"completed"' in line][0]
         self.assertEqual({key for key in server.SCORES if key in completed}, set(server.SCORES))
+        self.assertEqual(completed['reading_pronunciation'], ['omission'])
         self.assertNotIn('expressiveness', completed)
         self.assertTrue(all(row['confidence'] == 'low' for row in
                             (json.loads(line) for line in raw.splitlines() if b'"status":"completed"' not in line)))
@@ -334,23 +335,25 @@ class WorkflowTests(unittest.TestCase):
         url = self.audio_url()
         self.assertEqual(self.sample('pilot_item', url, 'pilot')[0], 201)
         self.assertEqual(self.sample('main_item', url, 'main')[0], 201)
+        self.assertEqual(self.request('/api/admin/target', 'POST',
+                                      {'target_annotations': 2}, self.admin)[0], 409)
         for number in range(1, 4):
             _, cookie = self.evaluator(f'rater{number}')
-            pilot = self.request('/api/next?workflow=single&phase=pilot', cookie=cookie)[1]
-            main = self.request('/api/next?workflow=single&phase=main', cookie=cookie)[1]
+            pilot = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=cookie)[1]
+            main = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=main', cookie=cookie)[1]
             self.assertNotEqual(pilot['task_token'], main['task_token'])
             self.assertIsNotNone(pilot['item'])
             self.assertIsNotNone(main['item'])
-            payload = {'workflow': 'single', 'item_token': pilot['task_token'],
-                       'status': 'completed', 'text_accuracy': 'no_error',
-                       'error_types': [], **{key: number for key in server.SCORES}}
+            payload = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': pilot['task_token'],
+                       'status': 'completed', **{key: [] for key in server.MICRO_GROUPS},
+                       **{key: number-1 for key in server.SCORES}}
             self.assertEqual(self.request('/api/submit', 'POST', payload, cookie)[0], 200)
         _, fourth = self.evaluator('raterfour')
-        self.assertIsNone(self.request('/api/next?workflow=single&phase=pilot', cookie=fourth)[1]['item'])
-        self.assertIsNotNone(self.request('/api/next?workflow=single&phase=main', cookie=fourth)[1]['item'])
+        self.assertIsNone(self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=fourth)[1]['item'])
+        self.assertIsNotNone(self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=main', cookie=fourth)[1]['item'])
         pilot_qc = self.request('/api/admin/quality?phase=pilot', cookie=self.admin)[1]['single']
         main_qc = self.request('/api/admin/quality?phase=main', cookie=self.admin)[1]['single']
-        self.assertEqual((pilot_qc['completed_items'], pilot_qc['text_accuracy_full_agreement_at_3']), (1, 1))
+        self.assertEqual((pilot_qc['completed_items'], pilot_qc['micro_full_agreement_at_3']['timing']), (1, 1))
         self.assertEqual(main_qc['status_counts']['completed'], 0)
 
     def test_samples_only_transactional_import(self):
@@ -381,22 +384,71 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(manifest['samples']), 1)
         sample = manifest['samples'][0]
         self.assertEqual(set(sample), {'sample_id', 'target_text', 'audio_url', 'phase',
-                                       'style_instruction', 'reference_audio_url', 'private_metadata'})
+                                       'category', 'style_instruction', 'reference_audio_url', 'private_metadata'})
         self.assertEqual([sample[key] for key in ('sample_id', 'target_text', 'audio_url', 'phase')],
                          ['', '', '', ''])
+        self.assertEqual(sample['category'], '')
         self.assertEqual(sample['private_metadata'], {})
         self.assertEqual(self.request('/api/admin/import', 'POST', manifest, self.admin)[0], 400)
         sample.update(sample_id='template_sample', target_text='Văn bản kiểm tra.',
-                      audio_url=self.audio_url(), phase='pilot')
+                      audio_url=self.audio_url(), phase='pilot', category='neutral')
         status, result, _ = self.request('/api/admin/import', 'POST', manifest, self.admin)
         self.assertEqual((status, result['imported_samples']), (201, 1))
+        self.assertEqual(self.request('/api/admin/data', cookie=self.admin)[1]['samples'][0]['category'], 'neutral')
+
+    def test_category_migration_uses_only_existing_style_metadata(self):
+        audio = self.audio_url()
+        for sample_id, metadata in [('with_style', {'style_id': 'whisper'}),
+                                    ('without_style', {'model_id': 'actual-source'})]:
+            self.assertEqual(self.request('/api/admin/sample', 'POST',
+                {'sample_id': sample_id, 'target_text': 'Văn bản nguồn.', 'audio_url': audio,
+                 'phase': 'pilot', 'private_metadata': metadata}, self.admin)[0], 201)
+        with server.db() as conn:
+            conn.execute('ALTER TABLE samples DROP COLUMN category')
+        with contextlib.redirect_stdout(io.StringIO()):
+            server.setup()
+        samples = {row['sample_id']: row for row in self.request('/api/admin/data', cookie=self.admin)[1]['samples']}
+        self.assertEqual(samples['with_style']['category'], 'whisper')
+        self.assertEqual(samples['without_style']['category'], '')
 
     def test_empty_csv_has_stable_columns(self):
-        for kind, columns in [('single_annotations_csv', server.SINGLE_EXPORT_COLUMNS)]:
+        for kind, columns in [('single_annotations_csv', server.SINGLE_EXPORT_COLUMNS),
+                              ('legacy_single_annotations_csv', server.LEGACY_EXPORT_COLUMNS)]:
             status, raw, _ = self.request('/api/admin/export?kind=' + kind, cookie=self.admin)
             self.assertEqual(status, 200)
             header = next(csv.reader(io.StringIO(raw.decode('utf-8-sig'))))
             self.assertEqual(header, columns)
+
+    def test_legacy_submission_is_preserved_but_excluded_from_new_protocol(self):
+        audio = self.audio_url()
+        self.assertEqual(self.sample('legacy_item', audio)[0], 201)
+        user, cookie = self.evaluator('legacyuser')
+        old_labels = {'text_accuracy': 'no_error', 'error_types': [],
+                      'pronunciation': 4, 'intonation': 4, 'pacing': 4,
+                      'audio_quality': 4, 'naturalness': 4, 'confidence': None, 'note': ''}
+        with server.db() as conn:
+            conn.execute('''INSERT INTO submissions(user_id,workflow,item_id,phase,status,labels_json,
+                status_reason,started_at,submitted_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                (user['id'], server.LEGACY_WORKFLOW, 'legacy_item', 'pilot', 'completed',
+                 server.json_dumps(old_labels), '', server.utcnow(), server.utcnow(), 12))
+        progress = self.request('/api/evaluator/progress?phase=pilot', cookie=cookie)[1]
+        self.assertEqual(progress['completed'], 0)
+        self.assertEqual(progress['items'][0]['status'], None)
+        self.assertEqual(self.request('/api/admin/dashboard?phase=pilot', cookie=self.admin)[1]
+                         ['overall']['completed_labels'], 0)
+        legacy = self.request('/api/admin/export?kind=legacy_single_annotations', cookie=self.admin)[1]
+        self.assertEqual(json.loads(legacy.splitlines()[0])['naturalness'], 4)
+        self.assertEqual(self.request('/api/admin/export?kind=single_annotations', cookie=self.admin)[1], b'')
+        token = progress['items'][0]['item_token']
+        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + token,
+                                      cookie=cookie)[0], 200)
+        current = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': token, 'status': 'completed',
+                   **{key: [] for key in server.MICRO_GROUPS},
+                   **{key: 2 for key in server.SCORES}}
+        self.assertEqual(self.request('/api/submit', 'POST', current, cookie)[0], 200)
+        self.assertEqual(self.request('/api/evaluator/progress?phase=pilot', cookie=cookie)[1]['completed'], 1)
+        self.assertEqual(len(self.request('/api/admin/export?kind=legacy_single_annotations',
+                                          cookie=self.admin)[1].splitlines()), 1)
 
     def test_existing_database_requires_its_task_secret(self):
         (server.DATA / '.server_secret').unlink()
