@@ -207,3 +207,7 @@ The admin Dashboard summarizes evaluator progress and five independent score mea
 ## 18. Integrated evaluator navigation — 2026-12-10
 
 The owner moved the numbered **Tiến độ** grid from a separate tab into the Single Audio workspace, to the left of the annotation form. The **Các bước thực hiện** panel remains on the right. The progress grid scrolls inside its panel, is visible before, during and after a sample, and continues to open the exact numbered sample for revising that evaluator's own submission. Status and flag colors update after submission or flag changes. The former brand square is a hamburger button controlling the Left Toolbar, which starts closed and closes after a menu selection, Escape, or an outside click. This is a layout and navigation update only; Single Audio labels and stored submissions retain the established schema.
+
+## 19. Unified admin sample detail — 2026-12-10
+
+The owner replaced the click-through on each category in the Dashboard overview with one **Xem chi tiết** button. The detail view starts with every sample in the selected phase, adds a **Phân loại** column, and filters the sample table and descriptive statistics by category. Sample ID pattern and per-sample mean score filters remain combinable with category. Clicking a sample still reveals its independent current submissions. The overview still shows aggregate rows by category, and evaluator drill-down is unchanged. No annotation schema or stored research data changed.

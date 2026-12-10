@@ -195,18 +195,21 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   app.dashboardView = 'overview';
   const overview = fn('dashboardHtml')();
   assert.match(overview, /data-dashboard-evaluator="0"/);
-  assert.match(overview, /data-dashboard-group="0"/);
+  assert.match(overview, /id="dashboardOpenDetail">Xem chi tiết/);
+  assert.doesNotMatch(overview, /data-dashboard-group/);
   assert.match(overview, /4\.00/);
-  app.dashboardGroup = {category: 'neutral', available_samples: 2, target_annotations: 3,
+  app.dashboardDetail = {category: '', available_samples: 3, target_annotations: 3,
     summary: {sample_count: 1, completed_samples: 0, completed_labels: 1, target_labels: 3,
       missing_labels: 2, score_means: {}, score_distributions: {}, text_accuracy: {no_error: 1, has_error: 0, unsure: 0},
       status_counts: {completed: 1, invalid: 0, skipped: 0}},
-    samples: [{sample_id: 'neutral_a', status_counts: {completed: 1, invalid: 0, skipped: 0},
+    samples: [{sample_id: 'neutral_a', category: 'neutral', status_counts: {completed: 1, invalid: 0, skipped: 0},
       score_means: {naturalness: 4}, annotations: []}]};
-  app.dashboardView = 'group';
-  const group = fn('dashboardHtml')();
-  assert.match(group, /id="samplePattern"/);
-  assert.match(group, /id="scoreMetric"/);
-  assert.match(group, /data-dashboard-sample="0"/);
+  app.dashboardView = 'detail';
+  const detail = fn('dashboardHtml')();
+  assert.match(detail, /id="sampleCategory"/);
+  assert.match(detail, /id="samplePattern"/);
+  assert.match(detail, /id="scoreMetric"/);
+  assert.match(detail, /<th>Phân loại<\/th>/);
+  assert.match(detail, /data-dashboard-sample="0"/);
   console.log('Evaluator stages, keyboard controls, error guidance and role guide: OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -265,6 +265,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([row['sample_id'] for row in filtered['samples']], ['neutral_a'])
         self.assertEqual(filtered['summary']['completed_labels'], 1)
+        status, detail, _ = self.request(
+            '/api/admin/dashboard/detail?phase=pilot&group_by=style_id', cookie=self.admin)
+        self.assertEqual(status, 200)
+        self.assertEqual({row['category'] for row in detail['samples']}, {'neutral', 'fast'})
+        self.assertEqual(detail['summary']['sample_count'], 3)
+        status, detail = self.request(
+            '/api/admin/dashboard/detail?phase=pilot&group_by=style_id&category=neutral',
+            cookie=self.admin)[:2]
+        self.assertEqual(status, 200)
+        self.assertEqual({row['sample_id'] for row in detail['samples']}, {'neutral_a', 'neutral_b'})
+        self.assertEqual(detail['summary']['sample_count'], 2)
         self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&category=neutral'
                                       '&score_metric=naturalness&minimum=5', cookie=self.admin)[1]['samples'], [])
         self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&category=neutral'

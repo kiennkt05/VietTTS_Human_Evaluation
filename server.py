@@ -597,12 +597,12 @@ def admin_group_analysis(c,phase,group_by,category,pattern,score_metric,minimum,
     if maximum is not None and (maximum<1 or maximum>5): fail('Điểm tối đa không hợp lệ.')
     if minimum is not None and maximum is not None and minimum>maximum: fail('Khoảng điểm không hợp lệ.')
     categories={sample['category'] for sample in context['samples']}
-    if category not in categories: fail('Phân loại không tồn tại trong giai đoạn này.',404)
+    if category and category not in categories: fail('Phân loại không tồn tại trong giai đoạn này.',404)
     by_sample=defaultdict(list)
     for row in context['submissions']: by_sample[row['item_id']].append(row)
     filtered=[]
     for sample in context['samples']:
-        if sample['category']!=category: continue
+        if category and sample['category']!=category: continue
         name=sample['sample_id'].casefold()
         query=pattern.casefold()
         if query and not (fnmatch.fnmatchcase(name,query) if any(ch in query for ch in '*?[]') else query in name):
@@ -620,7 +620,8 @@ def admin_group_analysis(c,phase,group_by,category,pattern,score_metric,minimum,
     for sample in filtered:
         rows=by_sample[sample['sample_id']]
         stats=analysis_stats([sample],rows,context['target'])
-        sample_rows.append({'sample_id':sample['sample_id'],'status_counts':stats['status_counts'],
+        sample_rows.append({'sample_id':sample['sample_id'],'category':sample['category'],
+                            'status_counts':stats['status_counts'],
                             'score_means':stats['score_means'],
                             'text_accuracy':stats['text_accuracy'],
                             'annotations':[{'username':row['username'],'status':row['status'],
@@ -628,7 +629,7 @@ def admin_group_analysis(c,phase,group_by,category,pattern,score_metric,minimum,
                                 'submitted_at':row['submitted_at']} for row in rows]})
     return {'phase':phase,'group_by':group_by,'category':category,
             'filters':{'pattern':pattern,'score_metric':score_metric,'minimum':minimum,'maximum':maximum},
-            'available_samples':sum(sample['category']==category for sample in context['samples']),
+            'available_samples':sum(not category or sample['category']==category for sample in context['samples']),
             'target_annotations':context['target'],
             'summary':analysis_stats(filtered,submissions,context['target']),
             'samples':sample_rows}
@@ -785,7 +786,7 @@ class Handler(BaseHTTPRequestHandler):
             group_by=qs.get('group_by',['style_id'])[0]
             with db() as c: self.send_json(admin_evaluator_analysis(c,phase,username,group_by))
             return
-        if path=='/api/admin/dashboard/group':
+        if path in ('/api/admin/dashboard/detail','/api/admin/dashboard/group'):
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
             group_by=qs.get('group_by',['style_id'])[0]
