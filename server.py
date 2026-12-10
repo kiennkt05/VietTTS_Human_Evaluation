@@ -278,7 +278,7 @@ def body_json(h):
         fail('JSON không hợp lệ.')
 
 
-def normalize_sample(o):
+def normalize_sample(o, *, from_manifest=False):
     if not isinstance(o,dict): fail('Mỗi sample phải là object.')
     if not isinstance(o.get('sample_id'),str): fail('sample_id phải là chuỗi.')
     sid = o['sample_id'].strip()
@@ -307,9 +307,12 @@ def normalize_sample(o):
     category=(o.get('category') or '').strip()
     if not category and isinstance(meta.get('style_id'),str): category=meta['style_id'].strip()
     if len(category)>200: fail('category tối đa 200 ký tự.')
-    duration = o.get('duration_seconds')
+    duration_field = 'duration' if from_manifest else 'duration_seconds'
+    duration = o.get(duration_field)
+    if from_manifest and duration is None:
+        fail(f'Sample {sid} cần trường duration (số giây).')
     if duration is not None and (type(duration) not in (int, float) or not 0 < duration <= 86400):
-        fail('duration_seconds phải là số giây lớn hơn 0 và tối đa 86400.')
+        fail(f'{duration_field} của sample {sid} phải là số giây lớn hơn 0 và tối đa 86400.')
     return (sid,target,audio_url,style,ref,phase,category,json_dumps(meta),utcnow(),duration)
 
 
@@ -1206,7 +1209,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(samples)>10000: fail('Batch quá lớn, chia nhỏ dữ liệu.')
             with LOCK,db() as c:
                 for raw in samples:
-                    fields=normalize_sample(raw)
+                    fields=normalize_sample(raw, from_manifest=True)
                     c.execute('''INSERT INTO samples(sample_id,target_text,audio_url,style_instruction,reference_audio_url,
                                     phase,category,private_metadata,created_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)''',fields)
             self.send_json({'ok':True,'imported_samples':len(samples)},201);return

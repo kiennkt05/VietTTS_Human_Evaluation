@@ -52,7 +52,9 @@ Mọi evaluator nhận cùng tập mẫu trong từng phiên, theo thứ tự ri
 
 ## Dữ liệu, chuyển đổi và xuất
 
-Manifest chỉ có khóa `samples`. Mỗi sample cần `sample_id` duy nhất, `target_text`, `audio_url` là `/media/...` đã upload hoặc URL HTTPS. `phase`, `category`, `duration_seconds`, `style_instruction`, `reference_audio_url`, `private_metadata` là các trường bổ sung. Có thể để `duration_seconds` là `null` để hệ thống đo WAV hoặc đo các file cục bộ bằng `ffprobe` nếu có. Khi chưa có thời lượng khai báo hoặc đo được, lịch dùng ước lượng từ transcript. Với audio HTTPS, điền thời lượng thật vào manifest để cân bằng chính xác hơn. Khung mẫu để trống không nhập được cho đến khi điền dữ liệu thật. Import theo giao dịch nguyên tử. File audio nhận WAV, MP3, M4A, OGG, WebM, FLAC, AAC, Opus tối đa 60 MB; JSON tối đa 4 MB mỗi yêu cầu. Kiểm tra header không bảo đảm codec phát được trên mọi trình duyệt.
+Manifest chỉ có khóa `samples`. Mỗi sample cần `sample_id` duy nhất, `target_text`, `audio_url` là `/media/...` đã upload hoặc URL HTTPS, và `duration` là thời lượng audio tính bằng giây (số JSON lớn hơn 0, tối đa 86400, có thể là số thập phân). Thay `null` trong khung mẫu bằng thời lượng thật, chẳng hạn `12.5`. Các trường bổ sung trong khung mẫu là `phase`, `category`, `reference_audio_url` và `private_metadata`. Import theo giao dịch nguyên tử. File audio nhận WAV, MP3, M4A, OGG, WebM, FLAC, AAC, Opus tối đa 60 MB. JSON tối đa 4 MB mỗi yêu cầu. Kiểm tra header không bảo đảm codec phát được trên mọi trình duyệt.
+
+Khi thêm từng mẫu trực tiếp mà chưa khai báo thời lượng, hệ thống có thể đo WAV hoặc dùng `ffprobe` cho file cục bộ. Nếu không đo được, lịch dùng ước lượng từ transcript.
 
 Trường `category` là cột riêng trong cơ sở dữ liệu và export. Khi nâng cấp cơ sở dữ liệu cũ, ứng dụng điền nó từ `private_metadata.style_id` nếu có giá trị thật; các mẫu còn lại hiển thị “Chưa phân loại”. Dashboard mặc định nhóm theo `category`, nhưng có thể xem theo `style_id`, `script_group` hoặc `style_instruction`.
 

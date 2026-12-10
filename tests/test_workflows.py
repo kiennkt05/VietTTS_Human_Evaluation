@@ -366,7 +366,7 @@ class WorkflowTests(unittest.TestCase):
         audio = self.audio_url()
         categories = {'a': [7, 8, 9], 'b': [7, 8, 9], 'c': [1, 1, 1]}
         samples = [{'sample_id': f'{category}{i}', 'category': category, 'phase': 'pilot',
-                    'target_text': f'Kịch bản {i}.', 'audio_url': audio, 'duration_seconds': duration}
+                    'target_text': f'Kịch bản {i}.', 'audio_url': audio, 'duration': duration}
                    for category, durations in categories.items() for i, duration in enumerate(durations)]
         self.assertEqual(self.request('/api/admin/import','POST',{'samples':samples},self.admin)[0],201)
         default = self.request(mix_url,cookie=self.admin)[1]
@@ -435,15 +435,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(status, 409)
         status, _, _ = self.request('/api/admin/import', 'POST',
                                     {'samples': [{'sample_id': 'transaction_test', 'target_text': 'Text',
-                                                  'audio_url': url},
+                                                  'audio_url': url, 'duration': 0.1},
                                                  {'sample_id': 'bad', 'target_text': 'Text',
-                                                  'audio_url': '/media/nonexistent.wav'}]}, self.admin)
+                                                  'audio_url': url}]}, self.admin)
         self.assertEqual(status, 400)
         samples = self.request('/api/admin/data', cookie=self.admin)[1]['samples']
         self.assertNotIn('transaction_test', {sample['sample_id'] for sample in samples})
         status, result, _ = self.request('/api/admin/import', 'POST',
                                          {'samples': [{'sample_id': 'good', 'target_text': 'Text',
-                                                       'audio_url': url}]}, self.admin)
+                                                       'audio_url': url, 'duration': 0.1}]}, self.admin)
         self.assertEqual((status, result['imported_samples']), (201, 1))
 
     def test_manifest_template_matches_import_fields(self):
@@ -455,7 +455,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(manifest['samples']), 1)
         sample = manifest['samples'][0]
         self.assertEqual(set(sample), {'sample_id', 'target_text', 'audio_url', 'phase',
-                                       'category', 'duration_seconds', 'style_instruction',
+                                       'category', 'duration',
                                        'reference_audio_url', 'private_metadata'})
         self.assertEqual([sample[key] for key in ('sample_id', 'target_text', 'audio_url', 'phase')],
                          ['', '', '', ''])
@@ -464,9 +464,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.request('/api/admin/import', 'POST', manifest, self.admin)[0], 400)
         sample.update(sample_id='template_sample', target_text='Văn bản kiểm tra.',
                       audio_url=self.audio_url(), phase='pilot', category='neutral')
+        for invalid_duration in (None, 0, -1, True, '0.1', 86401):
+            with self.subTest(duration=invalid_duration):
+                sample['duration'] = invalid_duration
+                status, error, _ = self.request('/api/admin/import', 'POST', manifest, self.admin)
+                self.assertEqual(status, 400)
+                self.assertIn('duration', error['error'])
+        sample['duration'] = 0.1
         status, result, _ = self.request('/api/admin/import', 'POST', manifest, self.admin)
         self.assertEqual((status, result['imported_samples']), (201, 1))
-        self.assertEqual(self.request('/api/admin/data', cookie=self.admin)[1]['samples'][0]['category'], 'neutral')
+        stored = self.request('/api/admin/data', cookie=self.admin)[1]['samples'][0]
+        self.assertEqual(stored['category'], 'neutral')
+        self.assertEqual(stored['duration_seconds'], 0.1)
 
     def test_category_migration_uses_only_existing_style_metadata(self):
         audio = self.audio_url()
