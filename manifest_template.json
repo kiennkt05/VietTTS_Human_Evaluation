@@ -6,6 +6,7 @@
       "audio_url": "",
       "phase": "",
       "category": "",
+      "duration_seconds": null,
       "style_instruction": "",
       "reference_audio_url": "",
       "private_metadata": {}

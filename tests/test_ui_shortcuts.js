@@ -90,21 +90,31 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.match(main.innerHTML, /Macro — đánh giá toàn câu/);
   assert.match(main.innerHTML, /Chấp nhận cách đọc số, tên và chữ viết tắt đã duyệt/);
   assert.doesNotMatch(main.innerHTML, /text_accuracy|naturalness/);
-  app.progress = {completed: 2, total: 3};
-  app.roster = [{position: 1, status: 'completed', flagged: false, available: true},
-    {position: 2, status: 'invalid', flagged: false, available: true},
-    {position: 3, status: 'skipped', flagged: true, available: true}];
+  app.progress = {completed: 1, handled: 2, total: 4, active_session: 1, session_count: 2};
+  app.roster = [{position: 1, session: 1, status: 'completed', flagged: false, available: true},
+    {position: 2, session: 1, status: 'invalid', flagged: false, available: true},
+    {position: 3, session: 1, status: null, flagged: true, available: true},
+    {position: 4, session: 2, status: null, flagged: false, available: false}];
   const panel = fn('progressPanelHtml')();
-  assert.match(panel, /Tiến độ: 2\/3/);
+  assert.match(panel, /Tiến độ: 2\/4/);
+  assert.match(panel, /Phiên 1\/2/);
+  assert.match(panel, /data-progress-index="3"[^>]*disabled/);
   for (const state of ['completed','invalid','flagged']) assert.match(panel, new RegExp('progressCell ' + state));
   app.dashboard = {overall: {sample_count: 1, completed_samples: 0, completed_labels: 0, target_labels: 3, missing_labels: 3},
     evaluators: [], groups: [{category: 'neutral', sample_count: 1, completed_samples: 0, completed_labels: 0, target_labels: 3, missing_labels: 3, score_means: {}}]};
   app.dashboardView = 'overview';
   assert.match(fn('dashboardHtml')(), /id="dashboardOpenDetail">Xem chi tiết/);
+  assert.match(fn('dashboardHtml')(), /id="dashboardOpenMix">Lịch trộn mẫu/);
   app.dashboardDetail = {category: '', available_samples: 1, target_annotations: 3,
     summary: {sample_count: 1, completed_samples: 0, completed_labels: 0, target_labels: 3, missing_labels: 3, score_means: {}, score_distributions: {}, micro_error_counts: {}, micro_no_error_counts: {}, status_counts: {completed: 0, invalid: 0, skipped: 0}},
     samples: [{sample_id: 'neutral_a', category: 'neutral', status_counts: {completed: 0, invalid: 0, skipped: 0}, score_means: {}, annotations: []}]};
   app.dashboardView = 'detail';
   assert.match(fn('dashboardHtml')(), /<th>Phân loại<\/th>/);
-  console.log('Micro/Macro interaction and category dashboard: OK');
+  app.dashboardView = 'mixing';
+  app.dashboardMix = {session_count: 10, issued: true};
+  const mixing = fn('dashboardHtml')();
+  assert.match(mixing, /id="mixCount"[^>]*value="10"/);
+  assert.match(mixing, /Lưu số phiên/);
+  assert.doesNotMatch(mixing, /<table|Vị trí gốc|Thứ tự phát lần đầu/);
+  console.log('Micro/Macro, session progress and dashboard settings: OK');
 })().catch(error => {console.error(error); process.exitCode = 1});

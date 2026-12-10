@@ -14,20 +14,26 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
+import wave
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from sample_mixing import evaluator_order, make_sessions
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('TTS_DATA_DIR', str(ROOT / 'data'))).resolve()
@@ -39,6 +45,8 @@ LOCK = threading.RLock()
 MAX_UPLOAD = 60 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
 PHASES = {'pilot', 'main'}
+DEFAULT_MIX_SESSIONS = 10
+MAX_MIX_SESSIONS = 1000
 ACTIVE_WORKFLOW = 'single_micro_macro'
 LEGACY_WORKFLOW = 'single'
 WORKFLOWS = {ACTIVE_WORKFLOW}
@@ -132,7 +140,7 @@ def setup():
           style_instruction TEXT NOT NULL DEFAULT '', reference_audio_url TEXT NOT NULL DEFAULT '',
           phase TEXT NOT NULL CHECK(phase IN ('pilot','main')), category TEXT NOT NULL DEFAULT '',
           private_metadata TEXT NOT NULL DEFAULT '{}',
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL, duration_seconds REAL
         );
         CREATE TABLE IF NOT EXISTS drafts (
           user_id INTEGER NOT NULL REFERENCES users(id), workflow TEXT NOT NULL,
@@ -164,6 +172,24 @@ def setup():
         );
         CREATE INDEX IF NOT EXISTS idx_events_user_phase ON evaluator_events(user_id,phase,occurred_at);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS mix_batches (
+          id INTEGER PRIMARY KEY, phase TEXT NOT NULL, seed TEXT NOT NULL,
+          issued INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS mix_items (
+          sample_id TEXT PRIMARY KEY REFERENCES samples(sample_id),
+          batch_id INTEGER NOT NULL REFERENCES mix_batches(id) ON DELETE CASCADE,
+          session_number INTEGER NOT NULL, source_position INTEGER NOT NULL,
+          category_key TEXT NOT NULL, script_key TEXT NOT NULL,
+          duration_seconds REAL NOT NULL, duration_source TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mix_items_batch ON mix_items(batch_id,session_number);
+        CREATE TABLE IF NOT EXISTS mix_orders (
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          sample_id TEXT NOT NULL REFERENCES mix_items(sample_id) ON DELETE CASCADE,
+          position INTEGER NOT NULL, session_position INTEGER NOT NULL,
+          PRIMARY KEY(user_id,sample_id)
+        );
         ''')
         if 'workflow' not in {row['name'] for row in c.execute('PRAGMA table_info(evaluator_events)')}:
             c.execute("ALTER TABLE evaluator_events ADD COLUMN workflow TEXT NOT NULL DEFAULT 'single'")
@@ -177,7 +203,8 @@ def setup():
                 if isinstance(value,str) and value.strip():
                     c.execute('UPDATE samples SET category=? WHERE sample_id=?',
                               (value.strip()[:200],row['sample_id']))
-        c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)', ('target_annotations','3'))
+        if 'duration_seconds' not in {row['name'] for row in c.execute('PRAGMA table_info(samples)')}:
+            c.execute('ALTER TABLE samples ADD COLUMN duration_seconds REAL')
         c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)',
                   ('interaction_log_started_at',utcnow()))
         existing = c.execute('SELECT id FROM users WHERE role=? LIMIT 1', ('admin',)).fetchone()
@@ -205,7 +232,7 @@ def setup():
 
 
 def get_target(c):
-    return 3
+    return c.execute("SELECT COUNT(*) FROM users WHERE role='evaluator'").fetchone()[0]
 
 
 def auth(h, admin=False):
@@ -280,7 +307,10 @@ def normalize_sample(o):
     category=(o.get('category') or '').strip()
     if not category and isinstance(meta.get('style_id'),str): category=meta['style_id'].strip()
     if len(category)>200: fail('category tối đa 200 ký tự.')
-    return (sid,target,audio_url,style,ref,phase,category,json_dumps(meta),utcnow())
+    duration = o.get('duration_seconds')
+    if duration is not None and (type(duration) not in (int, float) or not 0 < duration <= 86400):
+        fail('duration_seconds phải là số giây lớn hơn 0 và tối đa 86400.')
+    return (sid,target,audio_url,style,ref,phase,category,json_dumps(meta),utcnow(),duration)
 
 
 def valid_audio_url(url):
@@ -308,22 +338,133 @@ def task_token(user_id,workflow,item_id):
     return hmac.new(_SECRET,msg,hashlib.sha256).hexdigest()
 
 
+def mix_session_count(c, phase):
+    value = c.execute('SELECT value FROM settings WHERE key=?', ('mix_sessions_' + phase,)).fetchone()
+    return int(value['value']) if value else DEFAULT_MIX_SESSIONS
+
+
+def normalized_text(value):
+    return ' '.join(unicodedata.normalize('NFC', value).split())
+
+
+def mix_duration(sample, ffprobe):
+    """Use uploaded media or declared duration, with a marked text-based estimate."""
+    if sample['duration_seconds'] is not None:
+        return sample['duration_seconds'], 'declared'
+    url = sample['audio_url']
+    if url.startswith('/media/'):
+        path = MEDIA / Path(url).name
+        if path.suffix == '.wav':
+            try:
+                with wave.open(str(path), 'rb') as audio:
+                    duration = audio.getnframes() / audio.getframerate()
+                    if duration > 0:
+                        return duration, 'measured'
+            except (OSError, EOFError, wave.Error):
+                pass
+        if ffprobe and path.is_file():
+            try:
+                result = subprocess.run(
+                    [ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-show_entries', 'format=duration',
+                     '-of', 'default=noprint_wrappers=1:nokey=1', str(path)],
+                    capture_output=True, text=True, check=True, timeout=4,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                duration = float(result.stdout.strip())
+                if math.isfinite(duration) and duration > 0:
+                    return duration, 'measured'
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+    return max(1.0, len(sample['target_text'].split()) / 3), 'estimated'
+
+
+def ensure_mix(c, phase):
+    """Plan pending samples once. An issued batch and its positions stay fixed."""
+    if phase not in PHASES:
+        fail('phase không hợp lệ.')
+    has_pending = c.execute('''SELECT 1 FROM samples s LEFT JOIN mix_items m USING(sample_id)
+                               WHERE s.phase=? AND m.sample_id IS NULL LIMIT 1''', (phase,)).fetchone()
+    if not has_pending:
+        return
+    # Rebalance an unpublished preview together with the newly imported data.
+    c.execute('DELETE FROM mix_batches WHERE phase=? AND issued=0', (phase,))
+    pending = c.execute('''SELECT s.* FROM samples s LEFT JOIN mix_items m USING(sample_id)
+                           WHERE s.phase=? AND m.sample_id IS NULL ORDER BY s.rowid''', (phase,)).fetchall()
+    original = c.execute('''SELECT COALESCE(MAX(m.session_number),0),COALESCE(MAX(m.source_position),0)
+                            FROM mix_items m JOIN mix_batches b ON b.id=m.batch_id WHERE b.phase=?''', (phase,)).fetchone()
+    seed = secrets.token_hex(16)
+    batch_id = c.execute('INSERT INTO mix_batches(phase,seed) VALUES (?,?)', (phase,seed)).lastrowid
+    ffprobe = shutil.which('ffprobe')
+    samples = []
+    for position, sample in enumerate(pending, original[1] + 1):
+        metadata = json.loads(sample['private_metadata'])
+        script_id = metadata.get('script_id')
+        script_id = normalized_text(script_id) if isinstance(script_id,str) else ''
+        script = ('id:' + script_id) if script_id else ('text:' + normalized_text(sample['target_text']))
+        duration, source = mix_duration(sample, ffprobe)
+        samples.append({'sample_id':sample['sample_id'], 'source_position':position,
+                        'category_key':normalized_text(sample['category']).casefold(),
+                        'script_key':hashlib.sha256(script.encode('utf-8')).hexdigest(),
+                        'duration_seconds':duration, 'duration_source':source})
+    sessions = make_sessions(samples, mix_session_count(c, phase), seed)
+    c.executemany('''INSERT INTO mix_items(sample_id,batch_id,session_number,source_position,
+                     category_key,script_key,duration_seconds,duration_source) VALUES(?,?,?,?,?,?,?,?)''',
+                  ((s['sample_id'],batch_id,number,s['source_position'],s['category_key'],
+                    s['script_key'],s['duration_seconds'],s['duration_source'])
+                   for number, rows in enumerate(sessions,original[0]+1) for s in rows))
+
+
+def issue_mix(c, phase, user_id):
+    ensure_mix(c, phase)
+    pending = c.execute('''SELECT m.*,b.seed FROM mix_items m JOIN mix_batches b ON b.id=m.batch_id
+        LEFT JOIN mix_orders o ON o.sample_id=m.sample_id AND o.user_id=?
+        WHERE b.phase=? AND o.sample_id IS NULL ORDER BY m.session_number,m.source_position''',
+        (user_id,phase)).fetchall()
+    if not pending:
+        return
+    by_session = defaultdict(list)
+    for row in pending:
+        by_session[row['session_number']].append(row)
+    prior = defaultdict(lambda: defaultdict(list))
+    for row in c.execute('''SELECT m.session_number,o.user_id,o.sample_id FROM mix_orders o
+        JOIN mix_items m USING(sample_id) JOIN mix_batches b ON b.id=m.batch_id
+        WHERE b.phase=? ORDER BY o.session_position''', (phase,)):
+        if row['session_number'] in by_session:
+            prior[row['session_number']][row['user_id']].append(row['sample_id'])
+    position = c.execute('''SELECT COALESCE(MAX(o.position),0) FROM mix_orders o
+        JOIN mix_items m USING(sample_id) JOIN mix_batches b ON b.id=m.batch_id
+        WHERE o.user_id=? AND b.phase=?''', (user_id,phase)).fetchone()[0]
+    for number, rows in by_session.items():
+        used = {tuple(order) for order in prior[number].values()}
+        order = evaluator_order(rows, f"{rows[0]['seed']}:{number}:{user_id}", used)
+        c.executemany('INSERT INTO mix_orders(user_id,sample_id,position,session_position) VALUES(?,?,?,?)',
+                      ((user_id,sample_id,position+i,i) for i,sample_id in enumerate(order,1)))
+        position += len(order)
+    c.execute('UPDATE mix_batches SET issued=1 WHERE phase=? AND issued=0', (phase,))
+
+
+def admin_mix_settings(c, phase):
+    if phase not in PHASES:
+        fail('phase không hợp lệ.')
+    issued = c.execute('SELECT 1 FROM mix_batches WHERE phase=? AND issued=1 LIMIT 1',
+                       (phase,)).fetchone() is not None
+    return {'phase':phase,'session_count':mix_session_count(c,phase),'issued':issued}
+
+
 def evaluator_item_rows(c,user,phase):
     if user['role']!='evaluator': fail('Chỉ annotator có thể xem tiến độ.',403)
-    if phase not in PHASES: fail('phase không hợp lệ.')
-    target=get_target(c)
-    rows=c.execute('''SELECT i.sample_id,s.status,
-        EXISTS(SELECT 1 FROM review_flags f WHERE f.user_id=? AND f.item_id=i.sample_id) AS flagged,
-        (SELECT COUNT(*) FROM submissions x WHERE x.workflow=? AND x.item_id=i.sample_id
-         AND x.status='completed') AS completed_count
-        FROM samples i LEFT JOIN submissions s ON s.user_id=? AND s.workflow=?
-          AND s.item_id=i.sample_id
-        WHERE i.phase=? ORDER BY i.created_at,i.sample_id''',
-        (user['id'],ACTIVE_WORKFLOW,user['id'],ACTIVE_WORKFLOW,phase)).fetchall()
-    return [{'position':index,'item_token':task_token(user['id'],ACTIVE_WORKFLOW,row['sample_id']),
+    issue_mix(c, phase, user['id'])
+    rows=c.execute('''SELECT o.sample_id,o.position,o.session_position,m.session_number,s.status,
+        EXISTS(SELECT 1 FROM review_flags f WHERE f.user_id=o.user_id AND f.item_id=o.sample_id) AS flagged
+        FROM mix_orders o JOIN mix_items m USING(sample_id) JOIN mix_batches b ON b.id=m.batch_id
+        LEFT JOIN submissions s ON s.user_id=o.user_id AND s.workflow=? AND s.item_id=o.sample_id
+        WHERE o.user_id=? AND b.phase=? ORDER BY o.position''',
+        (ACTIVE_WORKFLOW,user['id'],phase)).fetchall()
+    active = next((row['session_number'] for row in rows if row['status'] is None), None)
+    return [{'position':row['position'],'session':row['session_number'],'session_position':row['session_position'],
+             'item_token':task_token(user['id'],ACTIVE_WORKFLOW,row['sample_id']),
              'status':row['status'],'flagged':bool(row['flagged']),
-             'available':bool(row['status']) or row['completed_count']<target}
-            for index,row in enumerate(rows,1)]
+             'available':active is None or row['session_number']<=active or row['status'] is not None}
+            for row in rows]
 
 
 def item_id_for_token(c,user,phase,token):
@@ -337,9 +478,12 @@ def item_id_for_token(c,user,phase,token):
 
 
 def evaluator_progress(user,phase):
-    with db() as c:
+    with LOCK,db() as c:
         items=evaluator_item_rows(c,user,phase)
-    return {'phase':phase,'completed':sum(x['status'] in ('completed','invalid') for x in items),
+    active = next((item['session'] for item in items if not item['status']), None)
+    return {'phase':phase,'completed':sum(x['status']=='completed' for x in items),
+            'handled':sum(x['status'] is not None for x in items),
+            'active_session':active,'session_count':items[-1]['session'] if items else 0,
             'total':len(items),'items':items}
 
 
@@ -352,24 +496,23 @@ def open_evaluator_item(user,phase,token):
         entry=items[position-1]
         submitted=c.execute('''SELECT * FROM submissions WHERE user_id=? AND workflow=? AND item_id=?''',
                             (user['id'],ACTIVE_WORKFLOW,item_id)).fetchone()
-        readonly=not entry['available'] and submitted is None
-        if not readonly:
-            now=utcnow()
-            seed=submitted['labels_json'] if submitted else '{}'
-            c.execute('''INSERT OR IGNORE INTO drafts(user_id,workflow,item_id,content,started_at,updated_at)
-                VALUES(?,?,?,?,?,?)''',(user['id'],ACTIVE_WORKFLOW,item_id,seed,now,now))
-            draft=c.execute('''SELECT content FROM drafts WHERE user_id=? AND workflow=? AND item_id=?''',
-                            (user['id'],ACTIVE_WORKFLOW,item_id)).fetchone()
-        else:
-            draft=None
+        if not entry['available']:
+            fail('Hoàn tất phiên hiện tại trước khi mở phiên này.',409)
+        now=utcnow()
+        seed=submitted['labels_json'] if submitted else '{}'
+        c.execute('''INSERT OR IGNORE INTO drafts(user_id,workflow,item_id,content,started_at,updated_at)
+            VALUES(?,?,?,?,?,?)''',(user['id'],ACTIVE_WORKFLOW,item_id,seed,now,now))
+        draft=c.execute('''SELECT content FROM drafts WHERE user_id=? AND workflow=? AND item_id=?''',
+                        (user['id'],ACTIVE_WORKFLOW,item_id)).fetchone()
         item=dict(c.execute('''SELECT target_text,audio_url,phase FROM samples WHERE sample_id=?''',
                             (item_id,)).fetchone())
         c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,workflow,event_type,step,occurred_at)
             VALUES(?,?,?,?,?,?,?)''',(user['id'],item_id,phase,ACTIVE_WORKFLOW,'sample_open',None,utcnow()))
     return {'item':item,'task_token':token,'position':position,'total':len(items),
-            'draft':json.loads(draft['content']) if draft else {},
+            'session':entry['session'],'session_position':entry['session_position'],
+            'draft':json.loads(draft['content']),
             'submission':{'status':submitted['status'],'status_reason':submitted['status_reason']}
-                         if submitted else None,'read_only':readonly,'flagged':entry['flagged']}
+                         if submitted else None,'read_only':False,'flagged':entry['flagged']}
 
 
 def draft_item_for_token(c,user_id,workflow,token):
@@ -382,40 +525,16 @@ def draft_item_for_token(c,user_id,workflow,token):
 
 
 def queue_next(user, workflow, phase):
-    if user['role']!='evaluator': fail('Quản trị viên không phải tài khoản gắn nhãn.',403)
     if workflow not in WORKFLOWS: fail('Hiện chỉ hỗ trợ đánh giá Single Audio.',409)
-    if phase not in PHASES: fail('phase không hợp lệ.')
-    table, column = 'samples','sample_id'
-    with LOCK, db() as c:
-        target=get_target(c)
-        # Resume a previously opened unfinished draft first.
-        row=c.execute(f'''SELECT i.{column} AS item_id,
-              (SELECT COUNT(*) FROM submissions s WHERE s.workflow=? AND s.item_id=i.{column} AND s.status='completed') AS done,
-              CASE WHEN d.user_id IS NULL THEN 0 ELSE 1 END AS has_draft
-          FROM {table} i
-          LEFT JOIN drafts d ON d.item_id=i.{column} AND d.workflow=? AND d.user_id=?
-          WHERE i.phase=?
-            AND NOT EXISTS (SELECT 1 FROM submissions x WHERE x.user_id=? AND x.workflow=? AND x.item_id=i.{column})
-            AND (SELECT COUNT(*) FROM submissions y WHERE y.workflow=? AND y.item_id=i.{column} AND y.status='completed') < ?
-          ORDER BY has_draft DESC,done DESC,i.created_at,i.{column} LIMIT 1''',
-          (workflow,workflow,user['id'],phase,user['id'],workflow,workflow,target)).fetchone()
-        count_user=c.execute('''SELECT COUNT(*) AS n FROM submissions WHERE user_id=? AND workflow=? AND phase=? AND status='completed' ''',
-                             (user['id'],workflow,phase)).fetchone()['n']
-        item_total=c.execute(f'SELECT COUNT(*) AS n FROM {table} WHERE phase=?',(phase,)).fetchone()['n']
-        if not row:
-            return {'item':None,'progress':{'completed_by_you':count_user,'total_items':item_total,'target_per_item':target}}
-        item_id=row['item_id']
-        now=utcnow()
-        c.execute('''INSERT OR IGNORE INTO drafts(user_id,workflow,item_id,content,started_at,updated_at)
-              VALUES(?,?,?,'{}',?,?)''',(user['id'],workflow,item_id,now,now))
-        draft=c.execute('SELECT content,started_at,updated_at FROM drafts WHERE user_id=? AND workflow=? AND item_id=?',
-                        (user['id'],workflow,item_id)).fetchone()
-        item=dict(c.execute('''SELECT sample_id,target_text,audio_url,phase
-                              FROM samples WHERE sample_id=?''',(item_id,)).fetchone())
-        item.pop('sample_id')
-        return {'item':item,'task_token':task_token(user['id'],workflow,item_id),
-                'draft':json.loads(draft['content']),
-                'progress':{'completed_by_you':count_user,'total_items':item_total,'target_per_item':target}}
+    with LOCK:
+        progress = evaluator_progress(user,phase)
+        entry = next((item for item in progress['items'] if not item['status']), None)
+        result = open_evaluator_item(user,phase,entry['item_token']) if entry else {'item':None}
+        with db() as c:
+            target = get_target(c)
+        result['progress'] = {'completed_by_you':progress['completed'],
+                              'total_items':progress['total'],'target_per_item':target}
+        return result
 
 
 def normalize_submission(user,payload):
@@ -483,8 +602,8 @@ def aggregate(c,phase):
     data={
         'total_items':len(states),
         'items':states,
-        'items_at_target':sum(x['done']>=target for x in states),
-        'completed_items':sum(x['done']>=target for x in states),
+        'items_at_target':sum(target>0 and x['done']>=target for x in states),
+        'completed_items':sum(target>0 and x['done']>=target for x in states),
         'needs_labels':sum(max(0,target-x['done']) for x in states),
         'status_counts':{k:sum(x['status']==k for x in rows) for k in ('completed','invalid','skipped')},
         'score_means':{s:round(sum(x[s] for x in completed)/len(completed),3) if completed else None for s in SCORES},
@@ -493,9 +612,9 @@ def aggregate(c,phase):
                                      for choice in sorted(choices)}
                               for group,choices in MICRO_GROUPS.items()},
         'micro_no_error_counts':{group:sum(not x[group] for x in completed) for group in MICRO_GROUPS},
-        'items_with_3_labels':sum(len(v)>=3 for v in grouped.values()),
-        'micro_full_agreement_at_3':{group:sum(len(v)>=3 and len({tuple(sorted(t[group])) for t in v})==1
-                                                 for v in grouped.values()) for group in MICRO_GROUPS},
+        'items_with_multiple_labels':len(repeated),
+        'micro_full_agreement':{group:sum(len({tuple(sorted(t[group])) for t in v})==1
+                                         for v in repeated) for group in MICRO_GROUPS},
         'score_average_spread':{s:round(sum(max(t[s] for t in v)-min(t[s] for t in v) for v in repeated)/len(repeated),3) if repeated else None for s in SCORES},
     }
     return {'phase':phase,'target_annotations':target,'single':data}
@@ -542,7 +661,7 @@ def analysis_stats(samples,submissions,target):
     counts=Counter(row['item_id'] for row in completed)
     return {
         'sample_count':len(samples),
-        'completed_samples':sum(counts[s['sample_id']]>=target for s in samples),
+        'completed_samples':sum(target>0 and counts[s['sample_id']]>=target for s in samples),
         'completed_labels':len(completed),
         'target_labels':len(samples)*target,
         'missing_labels':sum(max(0,target-counts[s['sample_id']]) for s in samples),
@@ -814,6 +933,12 @@ class Handler(BaseHTTPRequestHandler):
             group_by=qs.get('group_by',['category'])[0]
             with db() as c: self.send_json(admin_dashboard(c,phase,group_by))
             return
+        if path=='/api/admin/mixing':
+            auth(self,True)
+            phase=qs.get('phase',['main'])[0]
+            with db() as c:
+                result=admin_mix_settings(c,phase)
+            self.send_json(result);return
         if path=='/api/admin/dashboard/evaluator':
             auth(self,True)
             phase=qs.get('phase',['main'])[0]
@@ -995,11 +1120,10 @@ class Handler(BaseHTTPRequestHandler):
                 editing=d.get('edit') is True
                 if old and not editing: fail('Phiếu đã có; mở lại mẫu để sửa.',409)
                 if editing and not old: fail('Chưa có phiếu để sửa.',409)
-                completed=c.execute('''SELECT COUNT(*) AS n FROM submissions WHERE workflow=? AND item_id=? AND status='completed' ''',
-                                    (wf,item_id)).fetchone()['n']
-                own_completed=old is not None and old['status']=='completed'
-                if status=='completed' and completed-int(own_completed)>=get_target(c):
-                    fail('Item đã đủ phiếu hoàn thành; chưa lưu kết quả mới.',409)
+                entry=next(x for x in evaluator_item_rows(c,user,row['phase'])
+                           if x['item_token']==d['item_token'])
+                if not entry['available']:
+                    fail('Hoàn tất phiên hiện tại trước khi gửi phiếu này.',409)
                 draft=c.execute('''SELECT started_at FROM drafts WHERE user_id=? AND workflow=? AND item_id=?''',
                                 (user['id'],wf,item_id)).fetchone()
                 if not draft: fail('Chưa mở item này trong phiên đánh giá.',409)
@@ -1035,7 +1159,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({'ok':True,'username':username},201);return
         if path=='/api/admin/target':
             auth(self,True)
-            fail('Giao thức nghiên cứu hiện tại cố định ba evaluator độc lập cho mỗi sample.',409)
+            fail('Mục tiêu được tính theo số tài khoản evaluator.',409)
+        if path=='/api/admin/mixing':
+            auth(self,True);d=body_json(self)
+            phase=d.get('phase')
+            count=d.get('session_count')
+            if phase not in ('pilot','main'): fail('phase không hợp lệ.')
+            if type(count) is not int or not 1<=count<=MAX_MIX_SESSIONS:
+                fail(f'Số phiên phải là số nguyên từ 1 đến {MAX_MIX_SESSIONS}.')
+            with LOCK,db() as c:
+                if count!=mix_session_count(c,phase):
+                    c.execute('''INSERT INTO settings(key,value) VALUES(?,?)
+                                 ON CONFLICT(key) DO UPDATE SET value=excluded.value''',
+                              ('mix_sessions_'+phase,str(count)))
+                    c.execute('DELETE FROM mix_batches WHERE phase=? AND issued=0',(phase,))
+                result=admin_mix_settings(c,phase)
+            self.send_json(result);return
         if path=='/api/admin/upload':
             auth(self,True)
             filename=qs.get('filename',['audio.wav'])[0]
@@ -1051,9 +1190,9 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/admin/sample':
             auth(self,True);d=body_json(self)
             fields=normalize_sample(d)
-            with db() as c:
+            with LOCK,db() as c:
                 c.execute('''INSERT INTO samples(sample_id,target_text,audio_url,style_instruction,reference_audio_url,
-                          phase,category,private_metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)''', fields)
+                          phase,category,private_metadata,created_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)''', fields)
             self.send_json({'ok':True,'sample_id':fields[0]},201);return
         if path=='/api/admin/pair':
             auth(self,True)
@@ -1069,7 +1208,7 @@ class Handler(BaseHTTPRequestHandler):
                 for raw in samples:
                     fields=normalize_sample(raw)
                     c.execute('''INSERT INTO samples(sample_id,target_text,audio_url,style_instruction,reference_audio_url,
-                                    phase,category,private_metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)''',fields)
+                                    phase,category,private_metadata,created_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)''',fields)
             self.send_json({'ok':True,'imported_samples':len(samples)},201);return
         fail('Không tìm thấy đường dẫn.',404)
 

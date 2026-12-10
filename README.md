@@ -1,6 +1,6 @@
 # VietTTS — Đánh giá TTS tiếng Việt
 
-Ứng dụng nội bộ để người thật đánh giá **Single Audio** theo rubric **Micro/Macro**. Mỗi mẫu cần ba phiếu hoàn thành từ ba tài khoản evaluator khác nhau. Dữ liệu nghiên cứu nằm trong `data/`, ngoài Git; kho mã không kèm audio hoặc nhãn giả.
+Ứng dụng nội bộ để người thật đánh giá **Single Audio** theo rubric **Micro/Macro**. Mỗi evaluator xử lý toàn bộ tập mẫu trong từng giai đoạn và có tối đa một phiếu hiện hành cho mỗi mẫu. Dữ liệu nghiên cứu nằm trong `data/`, ngoài Git; kho mã không kèm audio hoặc nhãn giả.
 
 ## Khởi động
 
@@ -44,9 +44,15 @@ Sau đó chấm ba tiêu chí **Macro** độc lập bằng số nguyên 0–2:
 
 Phím `0` chọn Không có lỗi ở Micro; `1–5` bật/tắt lỗi trong nhóm hiện tại; `0–2` chọn điểm Macro. `←/→` hoặc `Enter` chuyển bước khi trường bắt buộc đã đủ. Ở Xác nhận, `1–3` chọn độ tự tin và `Enter` gửi phiếu khi đã đủ dữ liệu. `Space` phát/dừng audio; `Tab` chuyển tiêu điểm. Nháp được lưu tự động.
 
+## Lịch trộn mẫu
+
+Trong **Dashboard → Lịch trộn mẫu**, chọn Pilot hoặc Chính thức ở Tổng quan trước khi mở lịch. Admin đặt số phiên cho mỗi đợt, mặc định 10. Nếu có ít mẫu hơn, chỉ tạo phiên có mẫu. Mỗi đợt chia số mẫu của từng Phân loại giữa các phiên với chênh lệch tối đa một mẫu và tìm cách giảm chênh lệch tổng thời lượng. Hệ thống dùng `private_metadata.script_id` hoặc transcript chuẩn hóa để nhận diện nội dung lặp khi trộn.
+
+Mọi evaluator nhận cùng tập mẫu trong từng phiên, theo thứ tự riêng được lưu khi họ lần đầu nhận danh sách. Phiên kế tiếp mở sau khi các mẫu ở phiên hiện tại đã có trạng thái, kể cả Invalid hoặc Skipped. Số phiếu chấm vẫn chỉ tính các phiếu hoàn thành. Cơ sở dữ liệu lưu mã mẫu, vị trí theo thứ tự nhập, phiên và vị trí đã cấp cho từng evaluator. Phiên đã cấp giữ nguyên. Thay đổi cấu hình áp dụng cho đợt chưa cấp hoặc đợt bổ sung, với số phiên tiếp nối lịch cũ.
+
 ## Dữ liệu, chuyển đổi và xuất
 
-Manifest chỉ có khóa `samples`. Mỗi sample cần `sample_id` duy nhất, `target_text`, `audio_url` là `/media/...` đã upload hoặc URL HTTPS. `phase`, `category`, `style_instruction`, `reference_audio_url`, `private_metadata` là các trường bổ sung. Khung mẫu để trống không nhập được cho đến khi điền dữ liệu thật. Import theo giao dịch nguyên tử. File audio nhận WAV, MP3, M4A, OGG, WebM, FLAC, AAC, Opus tối đa 60 MB; JSON tối đa 4 MB mỗi yêu cầu. Kiểm tra header không bảo đảm codec phát được trên mọi trình duyệt.
+Manifest chỉ có khóa `samples`. Mỗi sample cần `sample_id` duy nhất, `target_text`, `audio_url` là `/media/...` đã upload hoặc URL HTTPS. `phase`, `category`, `duration_seconds`, `style_instruction`, `reference_audio_url`, `private_metadata` là các trường bổ sung. Có thể để `duration_seconds` là `null` để hệ thống đo WAV hoặc đo các file cục bộ bằng `ffprobe` nếu có. Khi chưa có thời lượng khai báo hoặc đo được, lịch dùng ước lượng từ transcript. Với audio HTTPS, điền thời lượng thật vào manifest để cân bằng chính xác hơn. Khung mẫu để trống không nhập được cho đến khi điền dữ liệu thật. Import theo giao dịch nguyên tử. File audio nhận WAV, MP3, M4A, OGG, WebM, FLAC, AAC, Opus tối đa 60 MB; JSON tối đa 4 MB mỗi yêu cầu. Kiểm tra header không bảo đảm codec phát được trên mọi trình duyệt.
 
 Trường `category` là cột riêng trong cơ sở dữ liệu và export. Khi nâng cấp cơ sở dữ liệu cũ, ứng dụng điền nó từ `private_metadata.style_id` nếu có giá trị thật; các mẫu còn lại hiển thị “Chưa phân loại”. Dashboard mặc định nhóm theo `category`, nhưng có thể xem theo `style_id`, `script_group` hoặc `style_instruction`.
 
