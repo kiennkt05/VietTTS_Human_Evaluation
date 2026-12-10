@@ -97,8 +97,8 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
     {position: 4, session: 2, status: null, flagged: false, available: false}];
   const panel = fn('progressPanelHtml')();
   assert.match(panel, /Tiến độ: 2\/4/);
-  assert.match(panel, /Phiên 1\/2/);
-  assert.match(panel, /data-progress-index="3"[^>]*disabled/);
+  assert.doesNotMatch(panel, /Phiên|phiên/);
+  assert.doesNotMatch(panel, /data-progress-index="3"[^>]*disabled/);
   for (const state of ['completed','invalid','flagged']) assert.match(panel, new RegExp('progressCell ' + state));
   app.dashboard = {overall: {sample_count: 1, completed_samples: 0, completed_labels: 0, target_labels: 3, missing_labels: 3},
     group_by: 'kind_model',

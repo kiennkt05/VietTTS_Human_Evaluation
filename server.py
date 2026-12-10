@@ -538,11 +538,9 @@ def evaluator_item_rows(c,user,phase):
         LEFT JOIN submissions s ON s.user_id=o.user_id AND s.workflow=? AND s.item_id=o.sample_id
         WHERE o.user_id=? AND b.phase=? ORDER BY o.position''',
         (ACTIVE_WORKFLOW,user['id'],phase)).fetchall()
-    active = next((row['session_number'] for row in rows if row['status'] is None), None)
     return [{'position':row['position'],'session':row['session_number'],'session_position':row['session_position'],
              'item_token':task_token(user['id'],ACTIVE_WORKFLOW,row['sample_id']),
-             'status':row['status'],'flagged':bool(row['flagged']),
-             'available':active is None or row['session_number']<=active or row['status'] is not None}
+             'status':row['status'],'flagged':bool(row['flagged'])}
             for row in rows]
 
 
@@ -558,10 +556,8 @@ def item_id_for_token(c,user,phase,token):
 def evaluator_progress(user,phase):
     with LOCK,db() as c:
         items=evaluator_item_rows(c,user,phase)
-    active = next((item['session'] for item in items if not item['status']), None)
     return {'completed':sum(x['status']=='completed' for x in items),
             'handled':sum(x['status'] is not None for x in items),
-            'active_session':active,'session_count':items[-1]['session'] if items else 0,
             'total':len(items),'items':items}
 
 
@@ -574,8 +570,6 @@ def open_evaluator_item(user,phase,token):
         entry=items[position-1]
         submitted=c.execute('''SELECT * FROM submissions WHERE user_id=? AND workflow=? AND item_id=?''',
                             (user['id'],ACTIVE_WORKFLOW,item_id)).fetchone()
-        if not entry['available']:
-            fail('Hoàn tất phiên hiện tại trước khi mở phiên này.',409)
         now=utcnow()
         seed=submitted['labels_json'] if submitted else '{}'
         c.execute('''INSERT OR IGNORE INTO drafts(user_id,workflow,item_id,content,started_at,updated_at)
@@ -1214,8 +1208,6 @@ class Handler(BaseHTTPRequestHandler):
                 if editing and not old: fail('Chưa có phiếu để sửa.',409)
                 entry=next(x for x in evaluator_item_rows(c,user,DATASET)
                            if x['item_token']==d['item_token'])
-                if not entry['available']:
-                    fail('Hoàn tất phiên hiện tại trước khi gửi phiếu này.',409)
                 draft=c.execute('''SELECT started_at FROM drafts WHERE user_id=? AND workflow=? AND item_id=?''',
                                 (user['id'],wf,item_id)).fetchone()
                 if not draft: fail('Chưa mở item này trong phiên đánh giá.',409)

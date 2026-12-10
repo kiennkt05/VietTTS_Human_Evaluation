@@ -48,7 +48,7 @@ Phím `0` chọn Không có lỗi ở Micro; `1–5` bật/tắt lỗi trong nh�
 
 Trong **Dashboard → Lịch trộn mẫu**, admin đặt số phiên cho mỗi đợt, mặc định 10. Nếu có ít mẫu hơn, chỉ tạo phiên có mẫu. Mỗi đợt chia số mẫu của từng Phân loại giữa các phiên với chênh lệch tối đa một mẫu và tìm cách giảm chênh lệch tổng thời lượng. Hệ thống dùng `private_metadata.script_id` hoặc transcript chuẩn hóa để nhận diện nội dung lặp khi trộn.
 
-Mọi evaluator nhận cùng tập mẫu trong từng phiên, theo thứ tự riêng được lưu khi họ lần đầu nhận danh sách. Phiên kế tiếp mở sau khi các mẫu ở phiên hiện tại đã có trạng thái, kể cả Invalid hoặc Skipped. Số phiếu chấm vẫn chỉ tính các phiếu hoàn thành. Cơ sở dữ liệu lưu mã mẫu, vị trí theo thứ tự nhập, phiên và vị trí đã cấp cho từng evaluator. Phiên đã cấp giữ nguyên. Thay đổi cấu hình áp dụng cho đợt chưa cấp hoặc đợt bổ sung, với số phiên tiếp nối lịch cũ.
+Mọi evaluator nhận cùng tập mẫu trong từng phiên, theo thứ tự riêng được lưu khi họ lần đầu nhận danh sách. Evaluator có thể mở và chấm bất kỳ mẫu nào trên lưới Tiến độ, không cần hoàn thành nhóm mẫu trước. Khái niệm phiên chỉ dành cho admin và logic trộn mẫu, không hiển thị cho evaluator. Số phiếu chấm vẫn chỉ tính các phiếu hoàn thành. Cơ sở dữ liệu lưu mã mẫu, vị trí theo thứ tự nhập, phiên và vị trí đã cấp cho từng evaluator. Phiên đã cấp giữ nguyên. Thay đổi cấu hình áp dụng cho đợt chưa cấp hoặc đợt bổ sung, với số phiên tiếp nối lịch cũ.
 
 ## Dữ liệu, chuyển đổi và xuất
 

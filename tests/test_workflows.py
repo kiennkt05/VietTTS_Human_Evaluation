@@ -396,14 +396,14 @@ class WorkflowTests(unittest.TestCase):
                          list(range(1,10)))
         self.assertNotIn('source_position',progress['items'][0])
         future = progress['items'][3]['item_token']
-        self.assertEqual(self.request('/api/evaluator/item?token='+future,cookie=first)[0],409)
+        self.assertEqual(self.request('/api/evaluator/item?token='+future,cookie=first)[0],200)
         for item in progress['items'][:3]:
             opened = self.request('/api/next',cookie=first)[1]
             self.assertEqual(opened['task_token'],item['item_token'])
             self.assertEqual(self.request('/api/submit','POST',{'workflow':server.ACTIVE_WORKFLOW,
                 'item_token':item['item_token'],'status':'skipped','status_reason':'Lý do kiểm tra'},first)[0],200)
         now = self.request('/api/evaluator/progress',cookie=first)[1]
-        self.assertEqual((now['handled'],now['completed'],now['active_session']),(3,0,2))
+        self.assertEqual((now['handled'],now['completed']),(3,0))
         self.assertEqual(self.request('/api/next',cookie=first)[1]['task_token'],future)
         self.assertEqual(self.request('/api/admin/mixing','POST',
             {'session_count':1},self.admin)[0],200)
@@ -416,7 +416,7 @@ class WorkflowTests(unittest.TestCase):
                          ('new_item',4,10))
         self.assertEqual(extended[9]['duration_source'],'measured')
         self.assertEqual(self.sample('remote_item','https://example.invalid/audio.ogg')[0],201)
-        self.assertEqual(self.request('/api/evaluator/progress',cookie=first)[1]['session_count'],5)
+        self.assertEqual(self.request('/api/evaluator/progress',cookie=first)[1]['total'],11)
         with server.db() as conn:
             duration_source = conn.execute("SELECT duration_source FROM mix_items WHERE sample_id='remote_item'").fetchone()[0]
         self.assertEqual(duration_source,'estimated')
