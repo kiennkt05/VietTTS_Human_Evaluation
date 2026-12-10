@@ -44,7 +44,7 @@ MANIFEST_TEMPLATE = ROOT / 'manifest_template.json'
 LOCK = threading.RLock()
 MAX_UPLOAD = 60 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
-PHASES = {'pilot', 'main'}
+DATASET = 'main'  # Legacy SQLite columns retain one internal value after migration.
 DEFAULT_MIX_SESSIONS = 10
 MAX_MIX_SESSIONS = 1000
 ACTIVE_WORKFLOW = 'single_micro_macro'
@@ -62,10 +62,10 @@ MAX_CLASSIFICATION_PART = 200
 UNCLASSIFIED = 'Chưa phân loại'
 EVALUATOR_EVENTS = {'audio_play', 'audio_pause', 'step_change'}
 CONFIDENCE = {'low', 'medium', 'high'}
-SINGLE_EXPORT_COLUMNS = ['sample_id','username','workflow','phase','status','status_reason',
+SINGLE_EXPORT_COLUMNS = ['sample_id','username','workflow','status','status_reason',
                          *MICRO_GROUPS,*SCORES,'confidence','note',
                          'started_at','submitted_at','duration_seconds']
-LEGACY_EXPORT_COLUMNS = ['sample_id','username','workflow','phase','status','status_reason',
+LEGACY_EXPORT_COLUMNS = ['sample_id','username','workflow','status','status_reason',
                          'text_accuracy','error_types','pronunciation','intonation','pacing',
                          'audio_quality','naturalness','confidence','note',
                          'started_at','submitted_at','duration_seconds']
@@ -96,6 +96,11 @@ def json_dumps(v):
 
 def fail(message, status=400):
     raise ApiError(message, status)
+
+
+def reject_phase(value):
+    if 'phase' in value:
+        fail('Ứng dụng dùng một bộ dữ liệu; bỏ trường phase khỏi yêu cầu.')
 
 
 class ApiError(Exception):
@@ -199,6 +204,7 @@ def setup():
         if 'workflow' not in {row['name'] for row in c.execute('PRAGMA table_info(evaluator_events)')}:
             c.execute("ALTER TABLE evaluator_events ADD COLUMN workflow TEXT NOT NULL DEFAULT 'single'")
         migrate_sample_classification(c)
+        migrate_unified_dataset(c)
         if 'duration_seconds' not in {row['name'] for row in c.execute('PRAGMA table_info(samples)')}:
             c.execute('ALTER TABLE samples ADD COLUMN duration_seconds REAL')
         c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)',
@@ -273,6 +279,39 @@ def migrate_sample_classification(c):
                       ((sample_kind_model(row),row['sample_id']) for row in rows))
 
 
+def migrate_unified_dataset(c):
+    """Combine former collections without changing labels or per-user relative orders."""
+    if c.execute("SELECT 1 FROM settings WHERE key='unified_dataset_v1'").fetchone():
+        return
+    items = c.execute('''SELECT m.sample_id,m.session_number,m.source_position,b.phase
+                         FROM mix_items m JOIN mix_batches b ON b.id=m.batch_id''').fetchall()
+    session_keys = sorted({(row['phase'],row['session_number']) for row in items},
+                          key=lambda key: (key[0] != 'pilot',key[1]))
+    session_numbers = {key:index for index,key in enumerate(session_keys,1)}
+    ordered_items = sorted(items,key=lambda row:
+                           (row['phase'] != 'pilot',row['source_position'],row['sample_id']))
+    for position,row in enumerate(ordered_items,1):
+        c.execute('UPDATE mix_items SET session_number=?,source_position=? WHERE sample_id=?',
+                  (session_numbers[row['phase'],row['session_number']],position,row['sample_id']))
+    user_ids = [row[0] for row in c.execute('SELECT DISTINCT user_id FROM mix_orders')]
+    for user_id in user_ids:
+        orders = c.execute('''SELECT o.sample_id,o.position,b.phase FROM mix_orders o
+                              JOIN mix_items m USING(sample_id) JOIN mix_batches b ON b.id=m.batch_id
+                              WHERE o.user_id=?''',(user_id,)).fetchall()
+        for position,row in enumerate(sorted(orders,key=lambda row:
+                                              (row['phase'] != 'pilot',row['position'])),1):
+            c.execute('UPDATE mix_orders SET position=? WHERE user_id=? AND sample_id=?',
+                      (position,user_id,row['sample_id']))
+    for table in ('samples','submissions','evaluator_events','mix_batches'):
+        c.execute(f"UPDATE {table} SET phase=? WHERE phase<>?",(DATASET,DATASET))
+    configured = c.execute("SELECT value FROM settings WHERE key='mix_sessions_main'").fetchone()
+    pilot = c.execute("SELECT value FROM settings WHERE key='mix_sessions_pilot'").fetchone()
+    value = configured['value'] if configured else pilot['value'] if pilot else str(DEFAULT_MIX_SESSIONS)
+    c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('mix_sessions',?)",(value,))
+    c.execute("DELETE FROM settings WHERE key IN ('mix_sessions_main','mix_sessions_pilot')")
+    c.execute("INSERT INTO settings(key,value) VALUES('unified_dataset_v1',?)",(utcnow(),))
+
+
 def auth(h, admin=False):
     raw = h.headers.get('Cookie','')
     cookie = SimpleCookie()
@@ -333,8 +372,7 @@ def normalize_sample(o, *, from_manifest=False):
         fail('reference_audio_url phải là chuỗi.')
     ref = (o.get('reference_audio_url') or '').strip()
     if ref and not valid_audio_url(ref): fail('reference_audio_url phải là /media/... hoặc URL HTTPS')
-    phase = str(o.get('phase','main')).strip()
-    if phase not in PHASES: fail('phase phải là pilot hoặc main')
+    if 'phase' in o: fail('Manifest và mẫu mới không còn trường phase.')
     if o.get('style_instruction') is not None and not isinstance(o['style_instruction'],str):
         fail('style_instruction phải là chuỗi.')
     style = (o.get('style_instruction') or '').strip()
@@ -355,7 +393,7 @@ def normalize_sample(o, *, from_manifest=False):
         fail(f'Sample {sid} cần trường duration (số giây).')
     if duration is not None and (type(duration) not in (int, float) or not 0 < duration <= 86400):
         fail(f'{duration_field} của sample {sid} phải là số giây lớn hơn 0 và tối đa 86400.')
-    return (sid,target,audio_url,style,ref,phase,kind,model,json_dumps(meta),utcnow(),duration)
+    return (sid,target,audio_url,style,ref,DATASET,kind,model,json_dumps(meta),utcnow(),duration)
 
 
 def valid_audio_url(url):
@@ -384,7 +422,7 @@ def task_token(user_id,workflow,item_id):
 
 
 def mix_session_count(c, phase):
-    value = c.execute('SELECT value FROM settings WHERE key=?', ('mix_sessions_' + phase,)).fetchone()
+    value = c.execute("SELECT value FROM settings WHERE key='mix_sessions'").fetchone()
     return int(value['value']) if value else DEFAULT_MIX_SESSIONS
 
 
@@ -424,8 +462,6 @@ def mix_duration(sample, ffprobe):
 
 def ensure_mix(c, phase):
     """Plan pending samples once. An issued batch and its positions stay fixed."""
-    if phase not in PHASES:
-        fail('phase không hợp lệ.')
     has_pending = c.execute('''SELECT 1 FROM samples s LEFT JOIN mix_items m USING(sample_id)
                                WHERE s.phase=? AND m.sample_id IS NULL LIMIT 1''', (phase,)).fetchone()
     if not has_pending:
@@ -488,11 +524,9 @@ def issue_mix(c, phase, user_id):
 
 
 def admin_mix_settings(c, phase):
-    if phase not in PHASES:
-        fail('phase không hợp lệ.')
     issued = c.execute('SELECT 1 FROM mix_batches WHERE phase=? AND issued=1 LIMIT 1',
                        (phase,)).fetchone() is not None
-    return {'phase':phase,'session_count':mix_session_count(c,phase),'issued':issued}
+    return {'session_count':mix_session_count(c,phase),'issued':issued}
 
 
 def evaluator_item_rows(c,user,phase):
@@ -515,7 +549,6 @@ def evaluator_item_rows(c,user,phase):
 def item_id_for_token(c,user,phase,token):
     if not isinstance(token,str) or not re.fullmatch(r'[a-f0-9]{64}',token):
         fail('Mã mẫu không hợp lệ.')
-    if phase not in PHASES: fail('phase không hợp lệ.')
     for row in c.execute('SELECT sample_id FROM samples WHERE phase=? ORDER BY created_at,sample_id',(phase,)):
         if hmac.compare_digest(task_token(user['id'],ACTIVE_WORKFLOW,row['sample_id']),token):
             return row['sample_id']
@@ -526,7 +559,7 @@ def evaluator_progress(user,phase):
     with LOCK,db() as c:
         items=evaluator_item_rows(c,user,phase)
     active = next((item['session'] for item in items if not item['status']), None)
-    return {'phase':phase,'completed':sum(x['status']=='completed' for x in items),
+    return {'completed':sum(x['status']=='completed' for x in items),
             'handled':sum(x['status'] is not None for x in items),
             'active_session':active,'session_count':items[-1]['session'] if items else 0,
             'total':len(items),'items':items}
@@ -549,7 +582,7 @@ def open_evaluator_item(user,phase,token):
             VALUES(?,?,?,?,?,?)''',(user['id'],ACTIVE_WORKFLOW,item_id,seed,now,now))
         draft=c.execute('''SELECT content FROM drafts WHERE user_id=? AND workflow=? AND item_id=?''',
                         (user['id'],ACTIVE_WORKFLOW,item_id)).fetchone()
-        item=dict(c.execute('''SELECT target_text,audio_url,phase FROM samples WHERE sample_id=?''',
+        item=dict(c.execute('''SELECT target_text,audio_url FROM samples WHERE sample_id=?''',
                             (item_id,)).fetchone())
         c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,workflow,event_type,step,occurred_at)
             VALUES(?,?,?,?,?,?,?)''',(user['id'],item_id,phase,ACTIVE_WORKFLOW,'sample_open',None,utcnow()))
@@ -662,14 +695,13 @@ def aggregate(c,phase):
                                          for v in repeated) for group in MICRO_GROUPS},
         'score_average_spread':{s:round(sum(max(t[s] for t in v)-min(t[s] for t in v) for v in repeated)/len(repeated),3) if repeated else None for s in SCORES},
     }
-    return {'phase':phase,'target_annotations':target,'single':data}
+    return {'target_annotations':target,'single':data}
 
 
 def analysis_context(c,phase,group_by=DEFAULT_ANALYSIS_GROUP):
-    if phase not in PHASES: fail('phase không hợp lệ.')
     if group_by not in ANALYSIS_GROUPS: fail('Phân loại không hợp lệ.')
     samples=[]
-    for row in c.execute('''SELECT sample_id,phase,style_instruction,kind,model,private_metadata
+    for row in c.execute('''SELECT sample_id,style_instruction,kind,model,private_metadata
                             FROM samples WHERE phase=? ORDER BY created_at,sample_id''',(phase,)):
         sample=dict(row)
         metadata=json.loads(sample.pop('private_metadata'))
@@ -751,7 +783,7 @@ def admin_dashboard(c,phase,group_by):
             'revisions':context['revisions'][user['username']],
             'audio_plays':sum(event['user_id']==user['id'] and event['event_type']=='audio_play'
                               for event in context['events'])})
-    return {'phase':phase,'group_by':group_by,'target_annotations':target,
+    return {'group_by':group_by,'target_annotations':target,
             'interaction_log_started_at':context['interaction_log_started_at'],
             'overall':analysis_stats(samples,submissions,target),
             'groups':groups,'evaluators':evaluators}
@@ -778,7 +810,7 @@ def admin_evaluator_analysis(c,phase,username,group_by=DEFAULT_ANALYSIS_GROUP):
               'status':row['status'],'status_reason':row['status_reason'],
               'submitted_at':row['submitted_at'],'duration_seconds':row['duration_seconds'],
               'labels':row['labels']} for row in reversed(mine)]
-    return {'phase':phase,'group_by':group_by,'username':username,'total_samples':len(context['samples']),
+    return {'group_by':group_by,'username':username,'total_samples':len(context['samples']),
             'summary':analysis_stats(context['samples'],mine,context['target']),
             'mean_duration_seconds':analysis_mean([row['duration_seconds'] for row in mine]),
             'revisions':context['revisions'][username],'flags':context['flags'][username],
@@ -800,7 +832,7 @@ def admin_group_analysis(c,phase,group_by,group,pattern,score_metric,minimum,max
     if maximum is not None and (maximum<0 or maximum>2): fail('Điểm tối đa không hợp lệ.')
     if minimum is not None and maximum is not None and minimum>maximum: fail('Khoảng điểm không hợp lệ.')
     groups={sample['group'] for sample in context['samples']}
-    if group and group not in groups: fail('Nhóm không tồn tại trong giai đoạn này.',404)
+    if group and group not in groups: fail('Nhóm không tồn tại.',404)
     by_sample=defaultdict(list)
     for row in context['submissions']: by_sample[row['item_id']].append(row)
     filtered=[]
@@ -824,14 +856,14 @@ def admin_group_analysis(c,phase,group_by,group,pattern,score_metric,minimum,max
         rows=by_sample[sample['sample_id']]
         stats=analysis_stats([sample],rows,context['target'])
         sample_rows.append({'sample_id':sample['sample_id'],'group':sample['group'],
-                            'kind_model':sample['kind_model'],
+                            'kind_model':sample['kind_model'],'kind':sample['kind'],'model':sample['model'],
                             'status_counts':stats['status_counts'],
                             'score_means':stats['score_means'],
                             'micro_error_counts':stats['micro_error_counts'],
                             'annotations':[{'username':row['username'],'status':row['status'],
                                 'status_reason':row['status_reason'],'labels':row['labels'],
                                 'submitted_at':row['submitted_at']} for row in rows]})
-    return {'phase':phase,'group_by':group_by,'group':group,
+    return {'group_by':group_by,'group':group,
             'filters':{'pattern':pattern,'score_metric':score_metric,'minimum':minimum,'maximum':maximum},
             'available_samples':sum(not group or sample['group']==group for sample in context['samples']),
             'target_annotations':context['target'],
@@ -842,7 +874,7 @@ def admin_group_analysis(c,phase,group_by,group,pattern,score_metric,minimum,max
 def admin_sample_rows(c):
     rows = []
     for record in c.execute('''SELECT sample_id,target_text,audio_url,style_instruction,reference_audio_url,
-                               phase,kind,model,private_metadata,created_at,duration_seconds
+                               kind,model,private_metadata,created_at,duration_seconds
                                FROM samples ORDER BY created_at,sample_id'''):
         sample = dict(record)
         sample['kind_model'] = sample_kind_model(sample)
@@ -855,7 +887,7 @@ def export_rows(c,kind):
     if kind=='samples':
         return admin_sample_rows(c)
     if kind=='evaluator_events':
-        return [dict(row) for row in c.execute('''SELECT u.username,e.item_id AS sample_id,e.phase,
+        return [dict(row) for row in c.execute('''SELECT u.username,e.item_id AS sample_id,
             e.workflow,e.event_type,e.step,e.occurred_at FROM evaluator_events e
             JOIN users u ON u.id=e.user_id ORDER BY e.id''')]
     if kind=='submission_revisions':
@@ -866,7 +898,7 @@ def export_rows(c,kind):
             previous=json.loads(x['previous_record'])
             labels=json.loads(previous['labels_json'])
             result.append({'revision_id':x['revision_id'],'username':x['username'],
-                           'sample_id':previous['item_id'],'phase':previous['phase'],
+                           'sample_id':previous['item_id'],
                            'workflow':previous['workflow'],
                            'status':previous['status'],'status_reason':previous['status_reason'],
                            'started_at':previous['started_at'],'submitted_at':previous['submitted_at'],
@@ -876,12 +908,13 @@ def export_rows(c,kind):
     result=[]
     workflow = LEGACY_WORKFLOW if kind=='legacy_single_annotations' else ACTIVE_WORKFLOW
     for x in c.execute('''SELECT s.*,u.username FROM submissions s JOIN users u ON u.id=s.user_id
-                          WHERE s.workflow=? ORDER BY s.phase,s.item_id,s.submitted_at''',(workflow,)):
+                          WHERE s.workflow=? ORDER BY s.item_id,s.submitted_at''',(workflow,)):
         d=dict(x)
         labels=json.loads(d.pop('labels_json'))
         d.pop('user_id',None)
         d.pop('id',None)
         d.pop('display_swapped',None)
+        d.pop('phase',None)
         d['sample_id']=d.pop('item_id')
         d.update(labels)
         result.append(d)
@@ -960,18 +993,18 @@ class Handler(BaseHTTPRequestHandler):
             user=auth(self);self.send_json({'user':user});return
         if path=='/api/next':
             user=auth(self)
+            reject_phase(qs)
             wf=qs.get('workflow',[ACTIVE_WORKFLOW])[0]
-            phase=qs.get('phase',['main'])[0]
-            self.send_json(queue_next(user,wf,phase));return
+            self.send_json(queue_next(user,wf,DATASET));return
         if path=='/api/evaluator/progress':
             user=auth(self)
-            phase=qs.get('phase',['main'])[0]
-            self.send_json(evaluator_progress(user,phase));return
+            reject_phase(qs)
+            self.send_json(evaluator_progress(user,DATASET));return
         if path=='/api/evaluator/item':
             user=auth(self)
-            phase=qs.get('phase',['main'])[0]
+            reject_phase(qs)
             token=qs.get('token',[''])[0]
-            self.send_json(open_evaluator_item(user,phase,token));return
+            self.send_json(open_evaluator_item(user,DATASET,token));return
         if path=='/api/admin/data':
             auth(self,True)
             with db() as c:
@@ -985,32 +1018,31 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({'users':rows,'target_annotations':target});return
         if path=='/api/admin/quality':
             auth(self,True)
-            phase=qs.get('phase',['main'])[0]
-            if phase not in PHASES: fail('phase không hợp lệ.')
-            with db() as c: self.send_json(aggregate(c,phase))
+            reject_phase(qs)
+            with db() as c: self.send_json(aggregate(c,DATASET))
             return
         if path=='/api/admin/dashboard':
             auth(self,True)
-            phase=qs.get('phase',['main'])[0]
+            reject_phase(qs)
             group_by=qs.get('group_by',[DEFAULT_ANALYSIS_GROUP])[0]
-            with db() as c: self.send_json(admin_dashboard(c,phase,group_by))
+            with db() as c: self.send_json(admin_dashboard(c,DATASET,group_by))
             return
         if path=='/api/admin/mixing':
             auth(self,True)
-            phase=qs.get('phase',['main'])[0]
+            reject_phase(qs)
             with db() as c:
-                result=admin_mix_settings(c,phase)
+                result=admin_mix_settings(c,DATASET)
             self.send_json(result);return
         if path=='/api/admin/dashboard/evaluator':
             auth(self,True)
-            phase=qs.get('phase',['main'])[0]
+            reject_phase(qs)
             username=qs.get('username',[''])[0]
             group_by=qs.get('group_by',[DEFAULT_ANALYSIS_GROUP])[0]
-            with db() as c: self.send_json(admin_evaluator_analysis(c,phase,username,group_by))
+            with db() as c: self.send_json(admin_evaluator_analysis(c,DATASET,username,group_by))
             return
         if path in ('/api/admin/dashboard/detail','/api/admin/dashboard/group'):
             auth(self,True)
-            phase=qs.get('phase',['main'])[0]
+            reject_phase(qs)
             group_by=qs.get('group_by',[DEFAULT_ANALYSIS_GROUP])[0]
             group=qs.get('group',[''])[0]
             pattern=qs.get('pattern',[''])[0]
@@ -1020,18 +1052,17 @@ class Handler(BaseHTTPRequestHandler):
                 maximum=int(qs['maximum'][0]) if 'maximum' in qs else None
             except ValueError: fail('Khoảng điểm không hợp lệ.')
             with db() as c:
-                self.send_json(admin_group_analysis(c,phase,group_by,group,pattern,
+                self.send_json(admin_group_analysis(c,DATASET,group_by,group,pattern,
                                                     score_metric,minimum,maximum))
             return
         if path=='/api/admin/submissions':
             auth(self,True)
-            phase=qs.get('phase',['main'])[0]
-            if phase not in PHASES: fail('phase không hợp lệ.')
+            reject_phase(qs)
             with db() as c:
                 rows=[]
                 for x in c.execute('''SELECT s.*,u.username FROM submissions s JOIN users u ON u.id=s.user_id
-                                      WHERE s.phase=? AND s.workflow=? ORDER BY s.submitted_at DESC''',(phase,ACTIVE_WORKFLOW)):
-                    item=dict(x);item.pop('user_id');item['labels']=json.loads(item.pop('labels_json'));rows.append(item)
+                                      WHERE s.workflow=? ORDER BY s.submitted_at DESC''',(ACTIVE_WORKFLOW,)):
+                    item=dict(x);item.pop('user_id');item.pop('phase',None);item['labels']=json.loads(item.pop('labels_json'));rows.append(item)
             self.send_json({'submissions':rows});return
         if path=='/api/admin/export':
             auth(self,True)
@@ -1116,10 +1147,11 @@ class Handler(BaseHTTPRequestHandler):
             user=auth(self)
             if user['role']!='evaluator': fail('Chỉ annotator có thể đánh dấu mẫu.',403)
             d=body_json(self)
+            reject_phase(d)
             flagged=d.get('flagged')
             if type(flagged) is not bool: fail('flagged phải là true hoặc false.')
             with LOCK,db() as c:
-                item_id=item_id_for_token(c,user,d.get('phase'),d.get('item_token'))
+                item_id=item_id_for_token(c,user,DATASET,d.get('item_token'))
                 if flagged:
                     c.execute('INSERT OR IGNORE INTO review_flags(user_id,item_id) VALUES(?,?)',
                               (user['id'],item_id))
@@ -1131,6 +1163,7 @@ class Handler(BaseHTTPRequestHandler):
             user=auth(self)
             if user['role']!='evaluator': fail('Chỉ annotator có thể ghi thao tác.',403)
             d=body_json(self)
+            reject_phase(d)
             event_type=d.get('event_type')
             step=d.get('step')
             if event_type not in EVALUATOR_EVENTS: fail('Loại thao tác không hợp lệ.')
@@ -1138,9 +1171,9 @@ class Handler(BaseHTTPRequestHandler):
                 if type(step) is not int or not 0<=step<=6: fail('Bước không hợp lệ.')
             elif step is not None: fail('Thao tác audio không có bước.')
             with LOCK,db() as c:
-                item_id=item_id_for_token(c,user,d.get('phase'),d.get('item_token'))
+                item_id=item_id_for_token(c,user,DATASET,d.get('item_token'))
                 c.execute('''INSERT INTO evaluator_events(user_id,item_id,phase,workflow,event_type,step,occurred_at)
-                    VALUES(?,?,?,?,?,?,?)''',(user['id'],item_id,d['phase'],ACTIVE_WORKFLOW,event_type,step,utcnow()))
+                    VALUES(?,?,?,?,?,?,?)''',(user['id'],item_id,DATASET,ACTIVE_WORKFLOW,event_type,step,utcnow()))
             self.send_json({'ok':True});return
         if path=='/api/draft':
             user=auth(self)
@@ -1179,7 +1212,7 @@ class Handler(BaseHTTPRequestHandler):
                 editing=d.get('edit') is True
                 if old and not editing: fail('Phiếu đã có; mở lại mẫu để sửa.',409)
                 if editing and not old: fail('Chưa có phiếu để sửa.',409)
-                entry=next(x for x in evaluator_item_rows(c,user,row['phase'])
+                entry=next(x for x in evaluator_item_rows(c,user,DATASET)
                            if x['item_token']==d['item_token'])
                 if not entry['available']:
                     fail('Hoàn tất phiên hiện tại trước khi gửi phiếu này.',409)
@@ -1201,7 +1234,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     c.execute('''INSERT INTO submissions(user_id,workflow,item_id,phase,status,labels_json,display_swapped,
                           status_reason,started_at,submitted_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
-                          (user['id'],wf,item_id,row['phase'],status,json_dumps(labels),0,reason,started,submitted,duration))
+                          (user['id'],wf,item_id,DATASET,status,json_dumps(labels),0,reason,started,submitted,duration))
                 c.execute('DELETE FROM drafts WHERE user_id=? AND workflow=? AND item_id=?',(user['id'],wf,item_id))
             self.send_json({'ok':True,'status':status,'submitted_at':submitted,
                             'duration_seconds':duration,'revised':bool(old)});return
@@ -1221,18 +1254,17 @@ class Handler(BaseHTTPRequestHandler):
             fail('Mục tiêu được tính theo số tài khoản evaluator.',409)
         if path=='/api/admin/mixing':
             auth(self,True);d=body_json(self)
-            phase=d.get('phase')
+            reject_phase(d)
             count=d.get('session_count')
-            if phase not in ('pilot','main'): fail('phase không hợp lệ.')
             if type(count) is not int or not 1<=count<=MAX_MIX_SESSIONS:
                 fail(f'Số phiên phải là số nguyên từ 1 đến {MAX_MIX_SESSIONS}.')
             with LOCK,db() as c:
-                if count!=mix_session_count(c,phase):
+                if count!=mix_session_count(c,DATASET):
                     c.execute('''INSERT INTO settings(key,value) VALUES(?,?)
                                  ON CONFLICT(key) DO UPDATE SET value=excluded.value''',
-                              ('mix_sessions_'+phase,str(count)))
-                    c.execute('DELETE FROM mix_batches WHERE phase=? AND issued=0',(phase,))
-                result=admin_mix_settings(c,phase)
+                              ('mix_sessions',str(count)))
+                    c.execute('DELETE FROM mix_batches WHERE issued=0')
+                result=admin_mix_settings(c,DATASET)
             self.send_json(result);return
         if path=='/api/admin/upload':
             auth(self,True)

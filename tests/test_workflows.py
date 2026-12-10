@@ -105,10 +105,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(status, 201)
         return data['audio_url']
 
-    def sample(self, sample_id, audio_url, phase='pilot'):
+    def sample(self, sample_id, audio_url):
         return self.request('/api/admin/sample', 'POST',
                             {'sample_id': sample_id, 'target_text': 'Văn bản kiểm tra.',
-                             'audio_url': audio_url, 'phase': phase, 'kind': 'speech', 'model': 'test-tts',
+                             'audio_url': audio_url, 'kind': 'speech', 'model': 'test-tts',
                              'private_metadata': {'model_id': 'operator-only'}}, self.admin)
 
     def test_source_validation_and_media_access(self):
@@ -132,53 +132,53 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.sample('sample_a', url)[0], 201)
         self.assertEqual(self.sample('sample_b', url)[0], 201)
         _, cookie = self.evaluator('singleonly')
-        self.assertEqual(self.request('/api/next?workflow=pair&phase=pilot', cookie=cookie)[0], 409)
+        self.assertEqual(self.request('/api/next?workflow=pair', cookie=cookie)[0], 409)
         self.assertEqual(self.request('/api/draft', 'POST',
                                       {'workflow': 'pair', 'item_token': 'x', 'content': {}}, cookie)[0], 409)
         self.assertEqual(self.request('/api/submit', 'POST',
                                       {'workflow': 'pair', 'item_token': 'x', 'status': 'completed'}, cookie)[0], 409)
         self.assertEqual(self.request('/api/admin/pair', 'POST',
                                       {'pair_id': 'old', 'sample_a_id': 'sample_a',
-                                       'sample_b_id': 'sample_b', 'phase': 'pilot'}, self.admin)[0], 409)
+                                       'sample_b_id': 'sample_b',  }, self.admin)[0], 409)
         self.assertEqual(self.request('/api/admin/export?kind=pair_annotations', cookie=self.admin)[0], 400)
-        self.assertNotIn('pair', self.request('/api/admin/quality?phase=pilot', cookie=self.admin)[1])
+        self.assertNotIn('pair', self.request('/api/admin/quality', cookie=self.admin)[1])
         self.assertNotIn('pairs', self.request('/api/admin/data', cookie=self.admin)[1])
 
     def test_progress_flags_and_revision_preserve_ownership(self):
         audio = self.audio_url()
         self.assertEqual(self.request('/api/admin/mixing', 'POST',
-                                      {'phase': 'pilot', 'session_count': 1}, self.admin)[0], 200)
+                                      {'session_count': 1}, self.admin)[0], 200)
         for sample_id in ('first', 'second', 'third'):
             self.assertEqual(self.sample(sample_id, audio)[0], 201)
-        self.assertEqual(self.sample('main_only', audio, 'main')[0], 201)
+        self.assertEqual(self.sample('fourth', audio)[0], 201)
         _, first_cookie = self.evaluator('reviewerone')
         _, second_cookie = self.evaluator('reviewertwo')
-        progress = self.request('/api/evaluator/progress?phase=pilot', cookie=first_cookie)[1]
-        self.assertEqual((progress['completed'], progress['total']), (0, 3))
-        self.assertEqual([x['position'] for x in progress['items']], [1, 2, 3])
+        progress = self.request('/api/evaluator/progress', cookie=first_cookie)[1]
+        self.assertEqual((progress['completed'], progress['total']), (0, 4))
+        self.assertEqual([x['position'] for x in progress['items']], [1, 2, 3, 4])
         self.assertNotIn('sample_id', progress['items'][0])
         token = progress['items'][1]['item_token']
-        self.assertEqual(self.request('/api/evaluator/item?phase=main&token=' + token,
-                                      cookie=first_cookie)[0], 404)
-        opened = self.request('/api/evaluator/item?phase=pilot&token=' + token,
+        self.assertEqual(self.request('/api/evaluator/item?token=' + token,
+                                      cookie=first_cookie)[0], 200)
+        opened = self.request('/api/evaluator/item?token=' + token,
                               cookie=first_cookie)[1]
         self.assertEqual(opened['position'], 2)
         self.assertNotIn('sample_id', opened['item'])
         self.assertNotIn('private_metadata', opened['item'])
         self.assertTrue({'kind','model','kind_model'}.isdisjoint(opened['item']))
         self.assertEqual(self.request('/api/evaluator/flag', 'POST',
-                                      {'phase': 'pilot', 'item_token': token, 'flagged': True},
+                                      {'item_token': token, 'flagged': True},
                                       first_cookie)[0], 200)
-        self.assertTrue(self.request('/api/evaluator/progress?phase=pilot', cookie=first_cookie)[1]['items'][1]['flagged'])
-        self.assertFalse(self.request('/api/evaluator/progress?phase=pilot', cookie=second_cookie)[1]['items'][1]['flagged'])
-        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + token,
+        self.assertTrue(self.request('/api/evaluator/progress', cookie=first_cookie)[1]['items'][1]['flagged'])
+        self.assertFalse(self.request('/api/evaluator/progress', cookie=second_cookie)[1]['items'][1]['flagged'])
+        self.assertEqual(self.request('/api/evaluator/item?token=' + token,
                                       cookie=second_cookie)[0], 404)
         labels = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': token, 'status': 'completed',
                   **{key: [] for key in server.MICRO_GROUPS},
                   **{key: 1 for key in server.SCORES}}
         self.assertEqual(self.request('/api/submit', 'POST', labels, first_cookie)[0], 200)
         self.assertEqual(self.request('/api/submit', 'POST', {**labels, 'edit': True}, first_cookie)[0], 409)
-        reopened = self.request('/api/evaluator/item?phase=pilot&token=' + token,
+        reopened = self.request('/api/evaluator/item?token=' + token,
                                 cookie=first_cookie)[1]
         self.assertEqual(reopened['submission']['status'], 'completed')
         self.assertEqual(reopened['draft']['emphasis'], 1)
@@ -194,35 +194,35 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(revisions[0]['emphasis'], 1)
         self.assertEqual(revisions[0]['username'], 'reviewerone')
         self.assertEqual(self.request('/api/admin/export?kind=submission_revisions', cookie=second_cookie)[0], 403)
-        self.assertEqual(self.request('/api/evaluator/progress?phase=pilot', cookie=first_cookie)[1]['completed'], 1)
+        self.assertEqual(self.request('/api/evaluator/progress', cookie=first_cookie)[1]['completed'], 1)
 
     def test_admin_dashboard_group_filters_and_evaluator_logs(self):
         audio = self.audio_url()
         self.assertEqual(self.request('/api/admin/mixing', 'POST',
-                                      {'phase': 'pilot', 'session_count': 1}, self.admin)[0], 200)
+                                      {'session_count': 1}, self.admin)[0], 200)
         for sample_id, style, model, group in [('neutral_a', 'neutral', 'model-a', 'first'),
                                                ('neutral_b', 'neutral', 'model-a', 'next'),
                                                ('fast_a', 'fast', 'model-b', 'first')]:
             status, _, _ = self.request('/api/admin/sample', 'POST',
                 {'sample_id': sample_id, 'target_text': 'Văn bản thật.',
-                 'audio_url': audio, 'phase': 'pilot', 'kind': 'speech', 'model': model,
+                 'audio_url': audio, 'kind': 'speech', 'model': model,
                  'private_metadata': {'style_id': style, 'script_group': group}}, self.admin)
             self.assertEqual(status, 201)
         first_user, first = self.evaluator('dashboardone')
         second_user, second = self.evaluator('dashboardtwo')
-        self.assertEqual(self.request('/api/admin/dashboard?phase=pilot', cookie=first)[0], 403)
+        self.assertEqual(self.request('/api/admin/dashboard', cookie=first)[0], 403)
         tokens = {name: server.task_token(first_user['id'], server.ACTIVE_WORKFLOW, name)
                   for name in ('neutral_a', 'neutral_b', 'fast_a')}
         token = tokens['neutral_a']
-        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + token, cookie=first)[0], 200)
+        self.assertEqual(self.request('/api/evaluator/item?token=' + token, cookie=first)[0], 200)
         self.assertEqual(self.request('/api/evaluator/event', 'POST',
-            {'phase': 'pilot', 'item_token': token, 'event_type': 'audio_play'}, first)[0], 200)
+            {'item_token': token, 'event_type': 'audio_play'}, first)[0], 200)
         self.assertEqual(self.request('/api/evaluator/event', 'POST',
-            {'phase': 'pilot', 'item_token': token, 'event_type': 'step_change', 'step': 1}, first)[0], 200)
+            {'item_token': token, 'event_type': 'step_change', 'step': 1}, first)[0], 200)
         self.assertEqual(self.request('/api/evaluator/event', 'POST',
-            {'phase': 'pilot', 'item_token': token, 'event_type': 'made_up'}, first)[0], 400)
+            {'item_token': token, 'event_type': 'made_up'}, first)[0], 400)
         self.assertEqual(self.request('/api/evaluator/event', 'POST',
-            {'phase': 'pilot', 'item_token': token, 'event_type': 'audio_play'}, second)[0], 404)
+            {'item_token': token, 'event_type': 'audio_play'}, second)[0], 404)
         exported_events = self.request('/api/admin/export?kind=evaluator_events', cookie=self.admin)[1]
         event_rows = [json.loads(line) for line in exported_events.decode().splitlines()]
         self.assertEqual({row['event_type'] for row in event_rows},
@@ -233,18 +233,18 @@ class WorkflowTests(unittest.TestCase):
         for name, value in [('neutral_a', 2), ('fast_a', 0)]:
             item_token = tokens[name]
             if name != 'neutral_a':
-                self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + item_token,
+                self.assertEqual(self.request('/api/evaluator/item?token=' + item_token,
                                               cookie=first)[0], 200)
             self.assertEqual(self.request('/api/submit', 'POST',
                 {**labels, 'item_token': item_token,
                  **{key: value for key in server.SCORES}}, first)[0], 200)
         invalid_token = server.task_token(second_user['id'], server.ACTIVE_WORKFLOW, 'neutral_b')
-        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + invalid_token,
+        self.assertEqual(self.request('/api/evaluator/item?token=' + invalid_token,
                                       cookie=second)[0], 200)
         self.assertEqual(self.request('/api/submit', 'POST',
             {'workflow': server.ACTIVE_WORKFLOW, 'item_token': invalid_token, 'status': 'invalid',
              'status_reason': 'Audio không phát được'}, second)[0], 200)
-        status, data, _ = self.request('/api/admin/dashboard?phase=pilot', cookie=self.admin)
+        status, data, _ = self.request('/api/admin/dashboard', cookie=self.admin)
         self.assertEqual(status, 200)
         self.assertEqual(data['group_by'], 'kind_model')
         self.assertEqual(data['overall']['sample_count'], 3)
@@ -254,49 +254,49 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(groups['speech_model-a']['score_means']['emphasis'], 2)
         self.assertEqual(groups['speech_model-a']['status_counts']['invalid'], 1)
         self.assertEqual(groups['speech_model-b']['score_means']['emphasis'], 0)
-        evaluator = self.request('/api/admin/dashboard/evaluator?phase=pilot&username=dashboardone',
+        evaluator = self.request('/api/admin/dashboard/evaluator?username=dashboardone',
                                  cookie=self.admin)[1]
         self.assertEqual(evaluator['event_counts']['sample_open'], 2)
         self.assertEqual(evaluator['event_counts']['audio_play'], 1)
         self.assertEqual(evaluator['event_counts']['step_change'], 1)
         self.assertEqual(evaluator['summary']['status_counts']['completed'], 2)
         self.assertEqual(len(evaluator['daily']), 1)
-        evaluator_by_script = self.request('/api/admin/dashboard/evaluator?phase=pilot'
-                                           '&username=dashboardone&group_by=script_group',
+        evaluator_by_script = self.request('/api/admin/dashboard/evaluator?'
+                                           'username=dashboardone&group_by=script_group',
                                            cookie=self.admin)[1]
         self.assertEqual({row['group'] for row in evaluator_by_script['groups']}, {'first'})
         status, filtered, _ = self.request(
-            '/api/admin/dashboard/group?phase=pilot&group=speech_model-a'
+            '/api/admin/dashboard/group?group=speech_model-a'
             '&pattern=neutral_*&score_metric=emphasis&minimum=2&maximum=2', cookie=self.admin)
         self.assertEqual(status, 200)
         self.assertEqual([row['sample_id'] for row in filtered['samples']], ['neutral_a'])
         self.assertEqual(filtered['summary']['completed_labels'], 1)
         status, detail, _ = self.request(
-            '/api/admin/dashboard/detail?phase=pilot&group_by=style_id', cookie=self.admin)
+            '/api/admin/dashboard/detail?group_by=style_id', cookie=self.admin)
         self.assertEqual(status, 200)
         self.assertEqual({row['group'] for row in detail['samples']}, {'neutral', 'fast'})
         self.assertEqual({row['kind_model'] for row in detail['samples']}, {'speech_model-a','speech_model-b'})
         self.assertEqual(detail['summary']['sample_count'], 3)
         status, detail = self.request(
-            '/api/admin/dashboard/detail?phase=pilot&group=speech_model-a',
+            '/api/admin/dashboard/detail?group=speech_model-a',
             cookie=self.admin)[:2]
         self.assertEqual(status, 200)
         self.assertEqual({row['sample_id'] for row in detail['samples']}, {'neutral_a', 'neutral_b'})
         self.assertEqual(detail['summary']['sample_count'], 2)
-        self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&group=speech_model-a'
+        self.assertEqual(self.request('/api/admin/dashboard/group?group=speech_model-a'
                                       '&score_metric=emphasis&maximum=1', cookie=self.admin)[1]['samples'], [])
-        self.assertEqual(self.request('/api/admin/dashboard/group?phase=pilot&group=speech_model-a'
+        self.assertEqual(self.request('/api/admin/dashboard/group?group=speech_model-a'
                                       '&minimum=1', cookie=self.admin)[0], 400)
-        by_script = self.request('/api/admin/dashboard?phase=pilot&group_by=script_group',
+        by_script = self.request('/api/admin/dashboard?group_by=script_group',
                                  cookie=self.admin)[1]
         self.assertEqual({row['group'] for row in by_script['groups']}, {'first', 'next'})
-        self.assertEqual(self.request('/api/admin/dashboard?phase=main', cookie=self.admin)[1]['overall']['sample_count'], 0)
+        self.assertEqual(self.request('/api/admin/dashboard', cookie=self.admin)[1]['overall']['sample_count'], 3)
 
     def test_single_validation_statuses_and_drafts(self):
         url = self.audio_url()
         self.assertEqual(self.sample('single', url)[0], 201)
         user, cookie = self.evaluator('personone')
-        status, queue, _ = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=cookie)
+        status, queue, _ = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '', cookie=cookie)
         self.assertEqual(status, 200)
         self.assertNotIn('sample_id', queue['item'])
         self.assertNotIn('reference_audio_url', queue['item'])
@@ -306,7 +306,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.request('/api/draft', 'POST',
                                       {'workflow': server.ACTIVE_WORKFLOW, 'item_token': token,
                                        'content': {'reading_pronunciation': ['omission'], 'note': 'resume'}}, cookie)[0], 200)
-        self.assertEqual(self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=cookie)[1]['draft']['note'], 'resume')
+        self.assertEqual(self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '', cookie=cookie)[1]['draft']['note'], 'resume')
         self.assertEqual(server.SCORES, ['pause_placement', 'rhythm_speed', 'emphasis'])
         scores = {key: 1 for key in server.SCORES}
         base = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': token, 'status': 'completed',
@@ -321,13 +321,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.request('/api/submit', 'POST', base, cookie)[0], 409)
         for name, status_name in [('persontwo', 'invalid'), ('personthree', 'skipped')]:
             _, other = self.evaluator(name)
-            queue = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=other)[1]
+            queue = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '', cookie=other)[1]
             status, _, _ = self.request('/api/submit', 'POST',
                                         {'workflow': server.ACTIVE_WORKFLOW, 'item_token': queue['task_token'],
                                          'status': status_name, 'status_reason': 'test reason',
                                          'confidence': 'low'}, other)
             self.assertEqual(status, 200)
-        qc = self.request('/api/admin/quality?phase=pilot', cookie=self.admin)[1]
+        qc = self.request('/api/admin/quality', cookie=self.admin)[1]
         self.assertEqual(qc['single']['status_counts'], {'completed': 1, 'invalid': 1, 'skipped': 1})
         raw = self.request('/api/admin/export?kind=single_annotations', cookie=self.admin)[1]
         self.assertEqual(len(raw.splitlines()), 3)
@@ -338,55 +338,48 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(all(row['confidence'] == 'low' for row in
                             (json.loads(line) for line in raw.splitlines() if b'"status":"completed"' not in line)))
 
-    def test_all_evaluators_can_submit_and_phases_stay_separate(self):
+    def test_all_evaluators_share_one_dataset(self):
         url = self.audio_url()
-        self.assertEqual(self.sample('pilot_item', url, 'pilot')[0], 201)
-        self.assertEqual(self.sample('main_item', url, 'main')[0], 201)
-        self.assertEqual(self.request('/api/admin/target', 'POST',
-                                      {'target_annotations': 2}, self.admin)[0], 409)
+        self.assertEqual(self.sample('one', url)[0], 201)
+        self.assertEqual(self.sample('two', url)[0], 201)
         for number in range(4):
             _, cookie = self.evaluator(f'rater{number}')
-            pilot = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=pilot', cookie=cookie)[1]
-            main = self.request('/api/next?workflow=' + server.ACTIVE_WORKFLOW + '&phase=main', cookie=cookie)[1]
-            self.assertNotEqual(pilot['task_token'], main['task_token'])
-            self.assertIsNotNone(pilot['item'])
-            self.assertIsNotNone(main['item'])
-            payload = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': pilot['task_token'],
-                       'status': 'completed', **{key: [] for key in server.MICRO_GROUPS},
-                       **{key: number % 3 for key in server.SCORES}}
-            self.assertEqual(self.request('/api/submit', 'POST', payload, cookie)[0], 200)
-            self.assertIsNone(self.request('/api/next?phase=pilot', cookie=cookie)[1]['item'])
-        qc = self.request('/api/admin/quality?phase=pilot', cookie=self.admin)[1]
-        pilot_qc = qc['single']
-        main_qc = self.request('/api/admin/quality?phase=main', cookie=self.admin)[1]['single']
+            for _ in range(2):
+                queue = self.request('/api/next', cookie=cookie)[1]
+                self.assertIsNotNone(queue['item'])
+                payload = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': queue['task_token'],
+                           'status': 'completed', **{key: [] for key in server.MICRO_GROUPS},
+                           **{key: number % 3 for key in server.SCORES}}
+                self.assertEqual(self.request('/api/submit', 'POST', payload, cookie)[0], 200)
+            self.assertIsNone(self.request('/api/next', cookie=cookie)[1]['item'])
+        qc = self.request('/api/admin/quality', cookie=self.admin)[1]
         self.assertEqual(qc['target_annotations'], 4)
-        self.assertEqual(pilot_qc['status_counts']['completed'], 4)
-        self.assertEqual((pilot_qc['completed_items'], pilot_qc['micro_full_agreement']['timing']), (1, 1))
-        self.assertEqual(main_qc['status_counts']['completed'], 0)
+        self.assertEqual(qc['single']['status_counts']['completed'], 8)
+        self.assertEqual(qc['single']['completed_items'], 2)
 
     def test_shared_sessions_balance_duration_and_keep_private_orders(self):
-        mix_url = '/api/admin/mixing?phase=pilot'
+        mix_url = '/api/admin/mixing'
         audio = self.audio_url()
         models = {'a': [7, 8, 9], 'b': [7, 8, 9], 'c': [1, 1, 1]}
-        samples = [{'sample_id': f'{model}{i}', 'kind': 'speech', 'model': model, 'phase': 'pilot',
+        samples = [{'sample_id': f'{model}{i}', 'kind': 'speech', 'model': model,
                     'target_text': f'Kịch bản {i}.', 'audio_url': audio, 'duration': duration}
                    for model, durations in models.items() for i, duration in enumerate(durations)]
         self.assertEqual(self.request('/api/admin/import','POST',{'samples':samples},self.admin)[0],201)
         default = self.request(mix_url,cookie=self.admin)[1]
-        self.assertEqual(default, {'phase':'pilot','session_count':10,'issued':False})
-        saved = self.request('/api/admin/mixing','POST',{'phase':'pilot','session_count':3},self.admin)[1]
-        self.assertEqual(saved, {'phase':'pilot','session_count':3,'issued':False})
+        self.assertEqual(default, {'session_count':10,'issued':False})
+        saved = self.request('/api/admin/mixing','POST',{'session_count':3},self.admin)[1]
+        self.assertEqual(saved, {'session_count':3,'issued':False})
         first_user, first = self.evaluator('mixfirst')
         second_user, second = self.evaluator('mixsecond')
         self.assertEqual(self.request(mix_url,cookie=first)[0],403)
-        progress = self.request('/api/evaluator/progress?phase=pilot',cookie=first)[1]
-        self.request('/api/evaluator/progress?phase=pilot',cookie=second)
+        progress = self.request('/api/evaluator/progress',cookie=first)[1]
+        self.request('/api/evaluator/progress',cookie=second)
         self.assertTrue(self.request(mix_url,cookie=self.admin)[1]['issued'])
 
         def stored_order(user):
             with server.db() as conn:
                 return conn.execute('''SELECT m.*,o.position FROM mix_items m JOIN mix_orders o USING(sample_id)
-                    JOIN mix_batches b ON b.id=m.batch_id WHERE o.user_id=? AND b.phase='pilot'
+                    JOIN mix_batches b ON b.id=m.batch_id WHERE o.user_id=?
                     ORDER BY o.position''',(user['id'],)).fetchall()
 
         first_map = stored_order(first_user)
@@ -403,29 +396,27 @@ class WorkflowTests(unittest.TestCase):
                          list(range(1,10)))
         self.assertNotIn('source_position',progress['items'][0])
         future = progress['items'][3]['item_token']
-        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token='+future,cookie=first)[0],409)
+        self.assertEqual(self.request('/api/evaluator/item?token='+future,cookie=first)[0],409)
         for item in progress['items'][:3]:
-            opened = self.request('/api/next?phase=pilot',cookie=first)[1]
+            opened = self.request('/api/next',cookie=first)[1]
             self.assertEqual(opened['task_token'],item['item_token'])
             self.assertEqual(self.request('/api/submit','POST',{'workflow':server.ACTIVE_WORKFLOW,
                 'item_token':item['item_token'],'status':'skipped','status_reason':'Lý do kiểm tra'},first)[0],200)
-        now = self.request('/api/evaluator/progress?phase=pilot',cookie=first)[1]
+        now = self.request('/api/evaluator/progress',cookie=first)[1]
         self.assertEqual((now['handled'],now['completed'],now['active_session']),(3,0,2))
-        self.assertEqual(self.request('/api/next?phase=pilot',cookie=first)[1]['task_token'],future)
+        self.assertEqual(self.request('/api/next',cookie=first)[1]['task_token'],future)
         self.assertEqual(self.request('/api/admin/mixing','POST',
-            {'phase':'pilot','session_count':1},self.admin)[0],200)
+            {'session_count':1},self.admin)[0],200)
         self.assertEqual(self.sample('new_item',audio)[0],201)
-        self.request('/api/evaluator/progress?phase=pilot',cookie=first)
+        self.request('/api/evaluator/progress',cookie=first)
         extended = stored_order(first_user)
         self.assertEqual([(r['sample_id'],r['position']) for r in extended[:9]],
                          [(r['sample_id'],r['position']) for r in first_map])
         self.assertEqual((extended[9]['sample_id'],extended[9]['session_number'],extended[9]['position']),
                          ('new_item',4,10))
         self.assertEqual(extended[9]['duration_source'],'measured')
-        self.assertEqual(self.sample('remote_item','https://example.invalid/audio.ogg','main')[0],201)
-        main = self.request('/api/admin/mixing?phase=main',cookie=self.admin)[1]
-        self.assertEqual(main['session_count'],10)
-        self.assertEqual(self.request('/api/evaluator/progress?phase=main',cookie=first)[1]['session_count'],1)
+        self.assertEqual(self.sample('remote_item','https://example.invalid/audio.ogg')[0],201)
+        self.assertEqual(self.request('/api/evaluator/progress',cookie=first)[1]['session_count'],5)
         with server.db() as conn:
             duration_source = conn.execute("SELECT duration_source FROM mix_items WHERE sample_id='remote_item'").fetchone()[0]
         self.assertEqual(duration_source,'estimated')
@@ -458,16 +449,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(list(manifest), ['samples'])
         self.assertEqual(len(manifest['samples']), 1)
         sample = manifest['samples'][0]
-        self.assertEqual(set(sample), {'sample_id', 'target_text', 'audio_url', 'phase',
+        self.assertEqual(set(sample), {'sample_id', 'target_text', 'audio_url',
                                        'kind', 'model', 'duration',
                                        'reference_audio_url', 'private_metadata'})
-        self.assertEqual([sample[key] for key in ('sample_id', 'target_text', 'audio_url', 'phase')],
-                         ['', '', '', ''])
+        self.assertEqual([sample[key] for key in ('sample_id', 'target_text', 'audio_url')],
+                         ['', '', ''])
         self.assertEqual((sample['kind'],sample['model']), ('',''))
         self.assertEqual(sample['private_metadata'], {})
         self.assertEqual(self.request('/api/admin/import', 'POST', manifest, self.admin)[0], 400)
         sample.update(sample_id='template_sample', target_text='Văn bản kiểm tra.',
-                      audio_url=self.audio_url(), phase='pilot', kind='  neutral  ', model='tts-v1')
+                      audio_url=self.audio_url(), kind='  neutral  ', model='tts-v1')
         for field in ('kind','model'):
             with self.subTest(missing=field):
                 incomplete = {key:value for key,value in sample.items() if key!=field}
@@ -500,10 +491,10 @@ class WorkflowTests(unittest.TestCase):
         ]:
             self.assertEqual(self.request('/api/admin/sample', 'POST',
                 {'sample_id': sample_id, 'target_text': 'Văn bản nguồn.', 'audio_url': audio,
-                 'phase': 'pilot', 'kind':'temporary','model':'temporary',
+                 'kind':'temporary','model':'temporary',
                  'private_metadata': metadata}, self.admin)[0], 201)
         _, evaluator = self.evaluator('migrationuser')
-        progress_url = '/api/evaluator/progress?phase=pilot'
+        progress_url = '/api/evaluator/progress'
         before = self.request(progress_url,cookie=evaluator)[1]
         with server.db() as conn:
             conn.execute('ALTER TABLE samples DROP COLUMN kind')
@@ -531,6 +522,45 @@ class WorkflowTests(unittest.TestCase):
             header = next(csv.reader(io.StringIO(raw.decode('utf-8-sig'))))
             self.assertEqual(header, columns)
 
+    def test_old_phases_merge_without_losing_issued_order_or_labels(self):
+        audio = self.audio_url()
+        for sample_id in ('pilot_item', 'main_item'):
+            self.assertEqual(self.sample(sample_id, audio)[0], 201)
+        user, cookie = self.evaluator('unifieduser')
+        labels = {**{key: [] for key in server.MICRO_GROUPS},
+                  **{key: 2 for key in server.SCORES}}
+        with server.db() as conn:
+            conn.execute("DELETE FROM settings WHERE key='unified_dataset_v1'")
+            conn.execute("UPDATE samples SET phase='pilot' WHERE sample_id='pilot_item'")
+            conn.execute("INSERT INTO mix_batches(id,phase,seed,issued) VALUES(1,'pilot','p',1)")
+            conn.execute("INSERT INTO mix_batches(id,phase,seed,issued) VALUES(2,'main','m',1)")
+            for sample_id, batch_id in (('pilot_item',1),('main_item',2)):
+                conn.execute('''INSERT INTO mix_items(sample_id,batch_id,session_number,source_position,
+                    kind_model,script_key,duration_seconds,duration_source) VALUES(?,?,?,?,?,?,?,?)''',
+                    (sample_id,batch_id,1,1,'speech_test-tts','script',1,'declared'))
+                conn.execute('''INSERT INTO mix_orders(user_id,sample_id,position,session_position)
+                    VALUES(?,?,1,1)''',(user['id'],sample_id))
+            conn.execute('''INSERT INTO submissions(user_id,workflow,item_id,phase,status,labels_json,
+                status_reason,started_at,submitted_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                (user['id'],server.ACTIVE_WORKFLOW,'pilot_item','pilot','completed',
+                 server.json_dumps(labels),'',server.utcnow(),server.utcnow(),5))
+        with contextlib.redirect_stdout(io.StringIO()):
+            server.setup()
+            server.setup()
+        progress = self.request('/api/evaluator/progress',cookie=cookie)[1]
+        self.assertEqual((progress['total'],progress['completed']), (2,1))
+        with server.db() as conn:
+            order = conn.execute('''SELECT o.sample_id,o.position,m.session_number FROM mix_orders o
+                JOIN mix_items m USING(sample_id) WHERE o.user_id=? ORDER BY o.position''',
+                (user['id'],)).fetchall()
+            self.assertEqual([tuple(row) for row in order],
+                             [('pilot_item',1,1),('main_item',2,2)])
+            self.assertEqual(conn.execute("SELECT DISTINCT phase FROM submissions").fetchone()[0],
+                             server.DATASET)
+        exported = self.request('/api/admin/export?kind=single_annotations',cookie=self.admin)[1]
+        self.assertEqual(json.loads(exported.splitlines()[0])['emphasis'],2)
+        self.assertNotIn('phase',json.loads(exported.splitlines()[0]))
+
     def test_legacy_submission_is_preserved_but_excluded_from_new_protocol(self):
         audio = self.audio_url()
         self.assertEqual(self.sample('legacy_item', audio)[0], 201)
@@ -541,24 +571,24 @@ class WorkflowTests(unittest.TestCase):
         with server.db() as conn:
             conn.execute('''INSERT INTO submissions(user_id,workflow,item_id,phase,status,labels_json,
                 status_reason,started_at,submitted_at,duration_seconds) VALUES(?,?,?,?,?,?,?,?,?,?)''',
-                (user['id'], server.LEGACY_WORKFLOW, 'legacy_item', 'pilot', 'completed',
+                (user['id'], server.LEGACY_WORKFLOW, 'legacy_item', server.DATASET, 'completed',
                  server.json_dumps(old_labels), '', server.utcnow(), server.utcnow(), 12))
-        progress = self.request('/api/evaluator/progress?phase=pilot', cookie=cookie)[1]
+        progress = self.request('/api/evaluator/progress', cookie=cookie)[1]
         self.assertEqual(progress['completed'], 0)
         self.assertEqual(progress['items'][0]['status'], None)
-        self.assertEqual(self.request('/api/admin/dashboard?phase=pilot', cookie=self.admin)[1]
+        self.assertEqual(self.request('/api/admin/dashboard', cookie=self.admin)[1]
                          ['overall']['completed_labels'], 0)
         legacy = self.request('/api/admin/export?kind=legacy_single_annotations', cookie=self.admin)[1]
         self.assertEqual(json.loads(legacy.splitlines()[0])['naturalness'], 4)
         self.assertEqual(self.request('/api/admin/export?kind=single_annotations', cookie=self.admin)[1], b'')
         token = progress['items'][0]['item_token']
-        self.assertEqual(self.request('/api/evaluator/item?phase=pilot&token=' + token,
+        self.assertEqual(self.request('/api/evaluator/item?token=' + token,
                                       cookie=cookie)[0], 200)
         current = {'workflow': server.ACTIVE_WORKFLOW, 'item_token': token, 'status': 'completed',
                    **{key: [] for key in server.MICRO_GROUPS},
                    **{key: 2 for key in server.SCORES}}
         self.assertEqual(self.request('/api/submit', 'POST', current, cookie)[0], 200)
-        self.assertEqual(self.request('/api/evaluator/progress?phase=pilot', cookie=cookie)[1]['completed'], 1)
+        self.assertEqual(self.request('/api/evaluator/progress', cookie=cookie)[1]['completed'], 1)
         self.assertEqual(len(self.request('/api/admin/export?kind=legacy_single_annotations',
                                           cookie=self.admin)[1].splitlines()), 1)
 

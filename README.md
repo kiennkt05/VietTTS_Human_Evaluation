@@ -1,6 +1,6 @@
 # VietTTS — Đánh giá TTS tiếng Việt
 
-Ứng dụng nội bộ để người thật đánh giá **Single Audio** theo rubric **Micro/Macro**. Mỗi evaluator xử lý toàn bộ tập mẫu trong từng giai đoạn và có tối đa một phiếu hiện hành cho mỗi mẫu. Dữ liệu nghiên cứu nằm trong `data/`, ngoài Git; kho mã không kèm audio hoặc nhãn giả.
+Ứng dụng nội bộ để người thật đánh giá **Single Audio** theo rubric **Micro/Macro**. Mỗi evaluator xử lý cùng một bộ dữ liệu và có tối đa một phiếu hiện hành cho mỗi mẫu. Dữ liệu nghiên cứu nằm trong `data/`, ngoài Git; kho mã không kèm audio hoặc nhãn giả.
 
 ## Khởi động
 
@@ -38,25 +38,27 @@ Sau đó chấm ba tiêu chí **Macro** độc lập bằng số nguyên 0–2:
 
 ## Sử dụng theo vai trò
 
-**Quản trị viên:** nạp audio thật và transcript, chọn `pilot` hoặc `main`, điền `kind` và `model` trực tiếp hoặc trong [manifest_template.json](manifest_template.json). Hệ thống ghép hai trường thành **Phân loại** theo dạng `<kind>_<model>`. Phân loại, audio tham chiếu, chỉ dẫn phong cách và metadata nguồn chỉ hiện với admin. Tạo tài khoản riêng cho từng evaluator. Dashboard hiển thị tiến độ, lỗi Micro và trung bình Macro theo Phân loại; bấm evaluator để xem hành vi hoặc **Xem chi tiết** để lọc theo Phân loại, pattern tên sample và điểm. QC trình bày phân bố, mức đồng thuận và độ chênh điểm, không tự suy ra nhãn đúng.
+**Quản trị viên:** nạp audio thật và transcript, điền `kind` và `model` trực tiếp hoặc trong [manifest_template.json](manifest_template.json). Hệ thống ghép hai trường thành **Phân loại** theo dạng `<kind>_<model>`. Phân loại, audio tham chiếu, chỉ dẫn phong cách và metadata nguồn chỉ hiện với admin. Tạo tài khoản riêng cho từng evaluator. Dashboard hiển thị tiến độ, lỗi Micro và trung bình Macro theo Phân loại; bấm evaluator để xem hành vi hoặc **Xem chi tiết** để xem bảng kết quả theo mẫu. Ba cột Macro trong bảng là trung bình các phiếu hoàn thành; các cột Micro giữ lựa chọn của từng evaluator. QC trình bày phân bố, mức đồng thuận và độ chênh điểm, không tự suy ra nhãn đúng.
 
-**Evaluator:** chọn giai đoạn, nghe audio và đối chiếu văn bản mục tiêu. Ba bước là **Micro** (ba nhóm), **Macro** (ba tiêu chí), **Xác nhận**. Bên trái là lưới **Tiến độ** cuộn riêng: xanh pastel = hoàn tất, đỏ = không thể chấm, trắng = chưa gửi/bỏ qua, vàng = đánh dấu. Bấm số để mở lại mẫu và chỉnh sửa phiếu của mình; bản trước được lưu trong lịch sử. Nút cờ cạnh Audio đánh dấu mẫu cần xem lại. Bên phải là **Các bước thực hiện**. Thanh công cụ trái mở bằng nút hamburger và tự đóng khi bấm ra ngoài.
+**Evaluator:** nghe audio và đối chiếu văn bản mục tiêu. Ba bước là **Micro** (ba nhóm), **Macro** (ba tiêu chí), **Xác nhận**. Bên trái là lưới **Tiến độ** cuộn riêng: xanh pastel = hoàn tất, đỏ = không thể chấm, trắng = chưa gửi/bỏ qua, vàng = đánh dấu. Bấm số để mở lại mẫu và chỉnh sửa phiếu của mình; bản trước được lưu trong lịch sử. Nút cờ cạnh Audio đánh dấu mẫu cần xem lại. Bên phải là **Các bước thực hiện**. Thanh công cụ trái mở bằng nút hamburger và tự đóng khi bấm ra ngoài.
 
 Phím `0` chọn Không có lỗi ở Micro; `1–5` bật/tắt lỗi trong nhóm hiện tại; `0–2` chọn điểm Macro. `←/→` hoặc `Enter` chuyển bước khi trường bắt buộc đã đủ. Ở Xác nhận, `1–3` chọn độ tự tin và `Enter` gửi phiếu khi đã đủ dữ liệu. `Space` phát/dừng audio; `Tab` chuyển tiêu điểm. Nháp được lưu tự động.
 
 ## Lịch trộn mẫu
 
-Trong **Dashboard → Lịch trộn mẫu**, chọn Pilot hoặc Chính thức ở Tổng quan trước khi mở lịch. Admin đặt số phiên cho mỗi đợt, mặc định 10. Nếu có ít mẫu hơn, chỉ tạo phiên có mẫu. Mỗi đợt chia số mẫu của từng Phân loại giữa các phiên với chênh lệch tối đa một mẫu và tìm cách giảm chênh lệch tổng thời lượng. Hệ thống dùng `private_metadata.script_id` hoặc transcript chuẩn hóa để nhận diện nội dung lặp khi trộn.
+Trong **Dashboard → Lịch trộn mẫu**, admin đặt số phiên cho mỗi đợt, mặc định 10. Nếu có ít mẫu hơn, chỉ tạo phiên có mẫu. Mỗi đợt chia số mẫu của từng Phân loại giữa các phiên với chênh lệch tối đa một mẫu và tìm cách giảm chênh lệch tổng thời lượng. Hệ thống dùng `private_metadata.script_id` hoặc transcript chuẩn hóa để nhận diện nội dung lặp khi trộn.
 
 Mọi evaluator nhận cùng tập mẫu trong từng phiên, theo thứ tự riêng được lưu khi họ lần đầu nhận danh sách. Phiên kế tiếp mở sau khi các mẫu ở phiên hiện tại đã có trạng thái, kể cả Invalid hoặc Skipped. Số phiếu chấm vẫn chỉ tính các phiếu hoàn thành. Cơ sở dữ liệu lưu mã mẫu, vị trí theo thứ tự nhập, phiên và vị trí đã cấp cho từng evaluator. Phiên đã cấp giữ nguyên. Thay đổi cấu hình áp dụng cho đợt chưa cấp hoặc đợt bổ sung, với số phiên tiếp nối lịch cũ.
 
 ## Dữ liệu, chuyển đổi và xuất
 
-Manifest chỉ có khóa `samples`. Mỗi sample cần `sample_id` duy nhất, `target_text`, `audio_url` là `/media/...` đã upload hoặc URL HTTPS, `kind` và `model` là chuỗi không rỗng, và `duration` là thời lượng audio tính bằng giây (số JSON lớn hơn 0, tối đa 86400, có thể là số thập phân). Thay `null` trong khung mẫu bằng thời lượng thật, chẳng hạn `12.5`. Các trường bổ sung trong khung mẫu là `phase`, `reference_audio_url` và `private_metadata`. Import theo giao dịch nguyên tử. File audio nhận WAV, MP3, M4A, OGG, WebM, FLAC, AAC, Opus tối đa 60 MB. JSON tối đa 4 MB mỗi yêu cầu. Kiểm tra header không bảo đảm codec phát được trên mọi trình duyệt.
+Manifest chỉ có khóa `samples`. Mỗi sample cần `sample_id` duy nhất, `target_text`, `audio_url` là `/media/...` đã upload hoặc URL HTTPS, `kind` và `model` là chuỗi không rỗng, và `duration` là thời lượng audio tính bằng giây (số JSON lớn hơn 0, tối đa 86400, có thể là số thập phân). Thay `null` trong khung mẫu bằng thời lượng thật, chẳng hạn `12.5`. Các trường bổ sung trong khung mẫu là `reference_audio_url` và `private_metadata`. Import theo giao dịch nguyên tử. File audio nhận WAV, MP3, M4A, OGG, WebM, FLAC, AAC, Opus tối đa 60 MB. JSON tối đa 4 MB mỗi yêu cầu. Kiểm tra header không bảo đảm codec phát được trên mọi trình duyệt.
 
 Khi thêm từng mẫu trực tiếp mà chưa khai báo thời lượng, hệ thống có thể đo WAV hoặc dùng `ffprobe` cho file cục bộ. Nếu không đo được, lịch dùng ước lượng từ transcript.
 
 Metadata mẫu xuất ra có `kind`, `model` và `kind_model`. Khi nâng cấp dữ liệu cũ, hệ thống lấy `kind` từ metadata `kind`, `kind_id`, `style_id` hoặc phân loại đã lưu, và lấy `model` từ metadata `model`, `tts_model` hoặc `model_id`. Mẫu thiếu một trong hai trường hiển thị “Chưa phân loại”. Dashboard mặc định nhóm theo `kind_model` và có các chế độ xem riêng theo `style_id`, `script_group` hoặc `style_instruction`.
+
+Dữ liệu cũ từng phân thành Pilot/Main được gộp vào một bộ khi khởi động phiên bản này. Nội dung phiếu, bản nháp và lịch sử sửa được giữ; lịch đã cấp được nối theo thứ tự cũ của từng evaluator. Các cột giai đoạn cũ chỉ còn trong SQLite để tương thích khi nâng cấp, không nằm trong form, API xuất hay logic phân công.
 
 Phiếu Micro/Macro có mã workflow `single_micro_macro`. Phiếu năm điểm lịch sử có mã `single` và được giữ nguyên, xuất riêng dưới `legacy_single_annotations`; chúng không tính vào tiến độ, QC hay Dashboard mới. Export hiện tại có JSONL và CSV ổn định cột; mẫu, lịch sử sửa phiếu và log thao tác cũng xuất được. Không gộp điểm 1–5 cũ với điểm 0–2 mới.
 
