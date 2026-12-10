@@ -10,14 +10,23 @@ assert.ok(script, 'inline app script');
 const boot = script.search(/document\.addEventListener\('keydown',\s*handleEvaluatorKey\);\s*setupListeners\(\);/);
 assert.ok(boot > 0, 'boot code');
 const main = {innerHTML: ''};
+const listeners = {};
+const classes = new Set();
+const workspace = {classList: {contains: name => classes.has(name), toggle(name, active) { active ? classes.add(name) : classes.delete(name); }}};
+const sidebarToggle = {attrs: {}, setAttribute(name, value) { this.attrs[name] = value; }, focus() {}};
+const sidebar = {innerHTML: '', contains: () => false};
+const sidebarBackdrop = {};
 const audio = {paused: true, plays: 0, pauses: 0,
   play() { this.plays++; this.paused = false; return Promise.resolve(); },
   pause() { this.pauses++; this.paused = true; }};
 const context = vm.createContext({
   URL, console,
   document: {
-    getElementById(id) { return id === 'mainContent' ? main : id === 'sampleAudio' ? audio : id === 'statusDialog' ? {open: false} : null; },
+    getElementById(id) { return ({mainContent: main, sampleAudio: audio, workspace, sidebarToggle, sidebar,
+      sidebarBackdrop, statusDialog: {open: false}})[id] || null; },
     querySelector() { return {focus() {}}; },
+    querySelectorAll() { return []; },
+    addEventListener(name, listener) { listeners[name] = listener; },
   },
 });
 vm.runInContext(script.slice(0, boot), context);
@@ -51,7 +60,29 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.match(aside, /Space/);
   assert.match(aside, /Lựa chọn số 1 - số 5/);
   assert.equal((aside.match(/<kbd>1–5<\/kbd>/g) || []).length, 1);
-  assert.match(html, /grid-template-areas:\s*"dock aside" "stage aside" "footer aside"/);
+  assert.match(html, /grid-template-areas:\s*"progress dock aside" "progress stage aside" "progress footer aside"/);
+  app.progress = {completed: 2, total: 3};
+  app.roster = [{position: 1, status: 'completed', flagged: false, available: true},
+    {position: 2, status: 'invalid', flagged: false, available: true},
+    {position: 3, status: 'skipped', flagged: true, available: true}];
+  const progressPanel = fn('progressPanelHtml')();
+  assert.match(progressPanel, /Tiến độ: 2\/3/);
+  assert.match(progressPanel, /progressCell completed/);
+  assert.match(progressPanel, /progressCell invalid/);
+  assert.match(progressPanel, /progressCell flagged/);
+  fn('renderSidebar')();
+  assert.doesNotMatch(sidebar.innerHTML, /data-nav="progress"/);
+  fn('setupToolbar')();
+  sidebarToggle.onclick();
+  assert.equal(classes.has('toolbarOpen'), true);
+  assert.equal(sidebarToggle.attrs['aria-expanded'], 'true');
+  listeners.pointerdown({target: {closest: () => null}});
+  assert.equal(classes.has('toolbarOpen'), false, 'outside click closes toolbar');
+  sidebarToggle.onclick();
+  listeners.pointerdown({target: {closest: () => ({})}});
+  assert.equal(classes.has('toolbarOpen'), true, 'inside click keeps toolbar open');
+  listeners.keydown({key: 'Escape', preventDefault() {}});
+  assert.equal(classes.has('toolbarOpen'), false, 'Escape closes toolbar');
   assert.match(fn('stageContent')(), /1\. Đọc đúng/);
   assert.doesNotMatch(fn('stageContent')(), /Đủ nội dung mục tiêu/);
 
@@ -129,7 +160,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(key('ArrowRight'), true);
   await tick();
   assert.equal(app.step, 2);
-  vm.runInContext('api=async()=>{globalThis.submitCalls=(globalThis.submitCalls||0)+1;return {duration_seconds:1}}', context);
+  vm.runInContext("api=async path=>{if(path==='/api/submit'){globalThis.submitCalls=(globalThis.submitCalls||0)+1;return {duration_seconds:1}}return {completed:1,total:3,items:[]}}", context);
   assert.equal(key('Enter'), true);
   assert.equal(key('Enter'), true, 'rapid second Enter is handled');
   await tick();
