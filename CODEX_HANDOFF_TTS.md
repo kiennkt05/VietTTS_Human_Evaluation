@@ -237,3 +237,7 @@ The owner removed Pilot/Main as an active concept. New samples and manifests do 
 ## 24. Evaluator navigation — 2026-12-10
 
 The evaluator guide no longer has a general process panel. Session labels and session counts are hidden from the evaluator progress view. Every numbered sample can be opened and submitted at any time; session completion is no longer a prerequisite. Sessions remain an admin-only grouping for balanced mixing and stable per-evaluator ordering.
+
+## 25. One-page evaluator form — 2026-12-15
+
+The evaluator now sees all three Micro groups, all three Macro criteria, and confirmation in one scrollable form. There is no step navigation or step completion gate. The existing required-field validation, draft saving, invalid/skipped reasons, revision history, and Micro/Macro storage schema remain. Number shortcuts act on the group containing keyboard focus; Enter outside buttons and text fields submits a complete form. Session mixing and evaluator blinding are unchanged.
