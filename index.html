@@ -1354,11 +1354,12 @@
       min-height: 0;
       padding: 19px;
       max-height: calc(100dvh - 246px);
-      overflow-y: auto
+      overflow-y: auto;
+      background: var(--sub)
     }
 
     .annotationSections { display: grid; gap: 14px }
-    .annotationSection { min-width: 0; padding: 15px; border: 1px solid var(--border); border-radius: 12px }
+    .annotationSection { min-width: 0; padding: 15px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface) }
     .annotationSection > h3 { margin: 0 0 6px; font-size: 16px }
     .annotationGrid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px }
     .annotationGrid .annotationGroup { min-width: 0 }
