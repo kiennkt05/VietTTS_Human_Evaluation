@@ -34,6 +34,8 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.equal(app.workflow, 'single_micro_macro');
   assert.match(fn('dockHtml')(), /id="flagSample"/);
   const form = fn('stageContent')();
+  assert.match(form, /<strong>Thiếu<\/strong><span class="choiceExplanation">Bỏ từ, cụm hoặc phần cuối câu\.<\/span>/);
+  assert.match(form, /<strong>Bất hợp lý rõ<\/strong><span class="choiceExplanation">/);
   for (const group of ['reading_pronunciation','timing','signal']) assert.match(form, new RegExp('data-micro-group="' + group + '"'));
   for (const score of ['pause_placement','rhythm_speed','emphasis']) assert.match(form, new RegExp('data-score-group="' + score + '"'));
   assert.match(form, /data-confidence-group/);
@@ -43,6 +45,9 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   const scoreTarget = score => ({isContentEditable: false, closest: query => query === '[data-score-group]' ? {dataset: {scoreGroup: score}} : null});
   assert.equal(key('0', microTarget('reading_pronunciation')), true);
   assert.deepEqual([...app.form.reading_pronunciation], []);
+  assert.equal(key('1', microTarget('reading_pronunciation')), true);
+  assert.equal(key('2', microTarget('reading_pronunciation')), true);
+  assert.deepEqual([...app.form.reading_pronunciation], ['omission', 'insertion']);
   assert.equal(key('3', microTarget('timing')), true);
   assert.deepEqual([...app.form.timing], ['speed']);
   assert.equal(key('0', microTarget('signal')), true);
