@@ -1361,7 +1361,8 @@
     .annotationGroup:first-of-type { border-top: 0 }
     .annotationGroup h3 { margin: 0 0 5px; font-size: 15px }
     .annotationGroup .hint { margin-bottom: 8px }
-    .annotationFields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 16px }
+    .annotationFields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 0 16px }
+    .annotationFields .annotationGroup { min-width: 0 }
     .annotationFields .fullWidth { grid-column: 1/-1 }
     .annotationGroup .scoreChoice { padding: 4px 8px }
     .annotationGroup .scoreNumber { min-height: 27px; font-size: 14px }
@@ -1508,6 +1509,7 @@
     }
 
     @media(max-width:900px) {
+      .annotationFields { grid-template-columns: repeat(2,minmax(0,1fr)) }
       .evaluatorFlow {
         grid-template-columns: minmax(0, 1fr);
         grid-template-areas: "progress" "dock" "stage"
