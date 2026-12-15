@@ -241,3 +241,7 @@ The evaluator guide no longer has a general process panel. Session labels and se
 ## 25. One-page evaluator form — 2026-12-15
 
 The evaluator now sees all three Micro groups, all three Macro criteria, and confirmation in one scrollable form. There is no step navigation or step completion gate. The existing required-field validation, draft saving, invalid/skipped reasons, revision history, and Micro/Macro storage schema remain. Number shortcuts act on the group containing keyboard focus; Enter outside buttons and text fields submits a complete form. Session mixing and evaluator blinding are unchanged.
+
+## 26. Evaluator choice display and automatic continuation — 2026-12-15
+
+The current evaluator form has three visible sections: Micro, Macro, and optional note/submission actions. Micro choice badges are hidden while the existing multi-select error arrays and number shortcuts remain. Macro options display in descending order 2, 1, 0 without changing their stored integer values. The optional confidence control is no longer collected in the active form; existing historical confidence values remain in stored submissions. After a successful completed, invalid, or skipped submission, the app directly opens the next unsubmitted sample instead of showing a success page. Required-field validation and reason requirements remain in force. This section supersedes the optional-confidence and confirmation-screen portions of earlier UI descriptions.

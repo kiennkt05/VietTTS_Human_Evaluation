@@ -12,7 +12,7 @@ assert.ok(boot > 0);
 const main = {innerHTML: ''}, listeners = {};
 const audio = {paused: true, plays: 0, pauses: 0, play() {this.plays++; this.paused = false; return Promise.resolve()}, pause() {this.pauses++; this.paused = true}};
 const context = vm.createContext({URL, console, document: {
-  getElementById(id) {return ({mainContent: main, sampleAudio: audio, statusDialog: {open: false}})[id] || null},
+  getElementById(id) {return ({mainContent: main, sampleAudio: audio, statusDialog: {open: false, close() {}}, dialogReason: {value: 'Lý do hợp lệ'}})[id] || null},
   querySelector() {return {focus() {}}}, querySelectorAll() {return []},
   addEventListener(name, listener) {listeners[name] = listener}
 }});
@@ -34,6 +34,11 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.equal(app.workflow, 'single_micro_macro');
   assert.match(fn('dockHtml')(), /id="flagSample"/);
   const form = fn('stageContent')();
+  const microMarkup = form.slice(form.indexOf('data-micro-group='), form.indexOf('data-score-group='));
+  assert.doesNotMatch(microMarkup, /class="scoreNumber"/);
+  const macroMarkup = form.match(/data-score-group="pause_placement"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(macroMarkup.indexOf('data-value="2"') < macroMarkup.indexOf('data-value="1"'));
+  assert.ok(macroMarkup.indexOf('data-value="1"') < macroMarkup.indexOf('data-value="0"'));
   assert.equal((form.match(/<section class="annotationSection"/g) || []).length, 3);
   assert.equal((form.match(/<div class="annotationGrid">/g) || []).length, 2);
   assert.doesNotMatch(form, /Phiếu Single Audio|id="stageTitle"/);
@@ -42,7 +47,7 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.match(form, /<strong>Bất hợp lý rõ<\/strong><span class="choiceExplanation">/);
   for (const group of ['reading_pronunciation','timing','signal']) assert.match(form, new RegExp('data-micro-group="' + group + '"'));
   for (const score of ['pause_placement','rhythm_speed','emphasis']) assert.match(form, new RegExp('data-score-group="' + score + '"'));
-  assert.match(form, /data-confidence-group/);
+  assert.doesNotMatch(form, /data-confidence-group|Độ tự tin/);
   assert.match(form, /id="submitAnnotation"[^>]*disabled/);
   assert.doesNotMatch(form, /id="nextStep"|id="prevStep"|data-step=/);
   const microTarget = group => ({isContentEditable: false, closest: query => query === '[data-micro-group]' ? {dataset: {microGroup: group}} : null});
@@ -59,8 +64,6 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
     assert.equal(key(String(i), scoreTarget(name)), true);
     assert.equal(app.form[name], i);
   }
-  assert.equal(key('2', {isContentEditable: false, closest: query => query === '[data-confidence-group]' ? {} : null}), true);
-  assert.equal(app.form.confidence, 'medium');
   assert.doesNotMatch(fn('stageContent')(), /id="submitAnnotation"[^>]*disabled/);
   assert.doesNotMatch(fn('stageContent')(), /<h3>Xác nhận<\/h3>|Cần hoàn tất:|Các trường bắt buộc đã đầy đủ/);
   assert.equal(key(' '), true);
@@ -71,14 +74,20 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.equal(key('Enter'), true);
   assert.equal(app.done, false);
   app.form.emphasis = 2;
-  vm.runInContext("api=async path=>{if(path==='/api/submit'){globalThis.submitCalls=(globalThis.submitCalls||0)+1;return {duration_seconds:1}}return {completed:1,total:3,items:[]}}", context);
+  vm.runInContext("api=async (path,options)=>{if(path==='/api/submit'){globalThis.submitCalls=(globalThis.submitCalls||0)+1;globalThis.submittedBody=options.body;return {duration_seconds:1,status:options.body.status}}return {completed:1,total:3,items:[]}}", context);
   assert.equal(key('Enter'), true);
   await tick();
   assert.equal(context.submitCalls, 1);
+  assert.equal(Object.hasOwn(context.submittedBody, 'confidence'), false);
   assert.equal(app.done, true);
-  assert.equal(key('ArrowRight'), true);
-  await tick();
   assert.equal(context.nextCalls, 1);
+  assert.doesNotMatch(html, /Đã lưu phiếu thành công|nextAnnotation/);
+  app.done = false;
+  app.dialogStatus = 'skipped';
+  await fn('confirmStatus')();
+  assert.equal(context.submittedBody.status, 'skipped');
+  assert.equal(Object.hasOwn(context.submittedBody, 'confidence'), false);
+  assert.equal(context.nextCalls, 2);
   fn('renderGuide')();
   assert.match(main.innerHTML, /Micro — ghi lỗi cụ thể/);
   assert.match(main.innerHTML, /Macro — đánh giá toàn câu/);

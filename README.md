@@ -34,15 +34,15 @@ Sau đó chấm ba tiêu chí **Macro** độc lập bằng số nguyên 0–2:
 | `rhythm_speed` / Nhịp và tốc độ | Đọc dồn hoặc kéo đến mức khó theo dõi. | Có đoạn hơi dồn hoặc kéo nhưng vẫn dễ hiểu. | Tốc độ phù hợp, các cụm được đọc trôi. |
 | `emphasis` / Nhấn nhá | Cách nói mạnh nhẹ làm lệch trọng tâm. | Có chỗ mạnh hoặc nhẹ hơi gượng. | Cách nói mạnh nhẹ hợp với nội dung. |
 
-`confidence` (`low`/`medium`/`high`) và `note` là tùy chọn. `invalid` dành cho file/dữ liệu hỏng không thể chấm; `skipped` là bỏ qua. Cả hai cần lý do và không tính là phiếu hoàn thành. Audio đọc sai nội dung vẫn được ghi ở Micro.
+`note` là tùy chọn. `invalid` dành cho file/dữ liệu hỏng không thể chấm; `skipped` là bỏ qua. Cả hai cần lý do và không tính là phiếu hoàn thành. Audio đọc sai nội dung vẫn được ghi ở Micro. Dữ liệu độ tự tin cũ được giữ trong lịch sử nhưng biểu mẫu hiện tại không thu thập trường này.
 
 ## Sử dụng theo vai trò
 
 **Quản trị viên:** nạp audio thật và transcript, điền `kind` và `model` trực tiếp hoặc trong [manifest_template.json](manifest_template.json). Hệ thống ghép hai trường thành **Phân loại** theo dạng `<kind>_<model>`. Phân loại, audio tham chiếu, chỉ dẫn phong cách và metadata nguồn chỉ hiện với admin. Tạo tài khoản riêng cho từng evaluator. Dashboard hiển thị tiến độ, lỗi Micro và trung bình Macro theo Phân loại; bấm evaluator để xem hành vi hoặc **Xem chi tiết** để xem bảng kết quả theo mẫu. Ba cột Macro trong bảng là trung bình các phiếu hoàn thành; các cột Micro giữ lựa chọn của từng evaluator. QC trình bày phân bố, mức đồng thuận và độ chênh điểm, không tự suy ra nhãn đúng.
 
-**Evaluator:** nghe audio và đối chiếu văn bản mục tiêu. Toàn bộ ba phần **Micro** (ba nhóm), **Macro** (ba tiêu chí) và **Xác nhận** nằm trong cùng một phiếu cuộn, không cần chuyển bước. Trên màn hình rộng, ba nhóm Micro và ba tiêu chí Macro được xếp thành ba cột. Bên trái là lưới **Tiến độ** cuộn riêng: xanh pastel = hoàn tất, đỏ = không thể chấm, trắng = chưa gửi/bỏ qua, vàng = đánh dấu. Bấm số để mở lại mẫu và chỉnh sửa phiếu của mình; bản trước được lưu trong lịch sử. Nút cờ cạnh Audio đánh dấu mẫu cần xem lại. Thanh công cụ trái mở bằng nút hamburger và tự đóng khi bấm ra ngoài.
+**Evaluator:** nghe audio và đối chiếu văn bản mục tiêu. Ba section **Micro** (ba nhóm), **Macro** (ba tiêu chí) và **Ghi chú/gửi phiếu** nằm trong cùng một phiếu cuộn, không cần chuyển bước. Trên màn hình rộng, ba nhóm Micro và ba tiêu chí Macro được xếp thành ba cột. Micro không hiện số thứ tự trên lựa chọn; Macro hiện lựa chọn theo thứ tự 2, 1, 0. Gửi phiếu xong, hệ thống tự mở mẫu chưa gửi tiếp theo. Bên trái là lưới **Tiến độ** cuộn riêng: xanh pastel = hoàn tất, đỏ = không thể chấm, trắng = chưa gửi/bỏ qua, vàng = đánh dấu. Bấm số để mở lại mẫu và chỉnh sửa phiếu của mình; bản trước được lưu trong lịch sử. Nút cờ cạnh Audio đánh dấu mẫu cần xem lại. Thanh công cụ trái mở bằng nút hamburger và tự đóng khi bấm ra ngoài.
 
-Khi tiêu điểm nằm trong một nhóm Micro, phím `0` chọn Không có lỗi và `1–5` bật/tắt lỗi. Khi tiêu điểm nằm trong một tiêu chí Macro, `0–2` chọn điểm; trong nhóm độ tự tin, `1–3` chọn mức. `Enter` gửi phiếu khi đã đủ dữ liệu và không đặt tiêu điểm trên nút; `Space` phát/dừng audio ngoài các nút và trường nhập; `Tab` chuyển tiêu điểm. Nháp được lưu tự động.
+Khi tiêu điểm nằm trong một nhóm Micro, phím `0` chọn Không có lỗi và `1–5` bật/tắt lỗi theo thứ tự liệt kê. Khi tiêu điểm nằm trong một tiêu chí Macro, `0–2` chọn điểm. `Enter` gửi phiếu khi đã đủ dữ liệu và không đặt tiêu điểm trên nút; `Space` phát/dừng audio ngoài các nút và trường nhập; `Tab` chuyển tiêu điểm. Nháp được lưu tự động.
 
 ## Lịch trộn mẫu
 
