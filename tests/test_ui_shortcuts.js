@@ -34,6 +34,7 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.equal(app.workflow, 'single_micro_macro');
   assert.match(fn('dockHtml')(), /id="flagSample"/);
   const form = fn('stageContent')();
+  assert.doesNotMatch(form, /Phiếu Single Audio|id="stageTitle"/);
   assert.match(form, /<strong>Thiếu<\/strong><span class="choiceExplanation">Bỏ từ, cụm hoặc phần cuối câu\.<\/span>/);
   assert.match(form, /<strong>Bất hợp lý rõ<\/strong><span class="choiceExplanation">/);
   for (const group of ['reading_pronunciation','timing','signal']) assert.match(form, new RegExp('data-micro-group="' + group + '"'));
