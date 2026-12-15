@@ -1357,13 +1357,13 @@
       overflow-y: auto
     }
 
-    .annotationGroup { padding: 14px 0; border-top: 1px solid var(--border) }
-    .annotationGroup:first-of-type { border-top: 0 }
+    .annotationSections { display: grid; gap: 14px }
+    .annotationSection { min-width: 0; padding: 15px; border: 1px solid var(--border); border-radius: 12px }
+    .annotationSection > h3 { margin: 0 0 6px; font-size: 16px }
+    .annotationGrid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px }
+    .annotationGrid .annotationGroup { min-width: 0 }
     .annotationGroup h3 { margin: 0 0 5px; font-size: 15px }
     .annotationGroup .hint { margin-bottom: 8px }
-    .annotationFields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 0 16px }
-    .annotationFields .annotationGroup { min-width: 0 }
-    .annotationFields .fullWidth { grid-column: 1/-1 }
     .annotationGroup .scoreChoice { padding: 6px 10px }
     .annotationGroup .scoreNumber { min-height: 27px; font-size: 14px }
 
@@ -1509,7 +1509,7 @@
     }
 
     @media(max-width:900px) {
-      .annotationFields { grid-template-columns: repeat(2,minmax(0,1fr)) }
+      .annotationGrid { grid-template-columns: repeat(2,minmax(0,1fr)) }
       .evaluatorFlow {
         grid-template-columns: minmax(0, 1fr);
         grid-template-areas: "progress" "dock" "stage"
@@ -1535,7 +1535,7 @@
 
     @media(max-width:620px) {
 
-      .annotationFields { grid-template-columns: 1fr }
+      .annotationGrid { grid-template-columns: 1fr }
 
       .accuracyChoices,
       .confirmGrid {
@@ -1891,7 +1891,7 @@
         return `<section class="annotationGroup" data-score-group="${key}"><h3>${criterion.name}</h3><div class="scoreChoices" role="group" aria-label="Điểm ${criterion.name}">${[0,1,2].map(n => `<button class="scoreChoice ${app.form[key] === n ? 'active' : ''}" data-score="${key}" data-value="${n}" aria-pressed="${app.form[key] === n}"><span class="scoreNumber">${n}</span><span class="scoreDescription"><strong>${['Bất hợp lý rõ','Hơi gượng','Phù hợp'][n]}</strong><span class="choiceExplanation">${criterion.levels[n]}</span></span></button>`).join('')}</div></section>`;
       }).join('');
       const errors = validateForm();
-      return `<div class="annotationFields"><h3 class="fullWidth">Micro — ghi lỗi cụ thể</h3><p class="hint fullWidth">Mỗi nhóm chọn Không có lỗi hoặc một hay nhiều lỗi. Chấp nhận cách đọc số, tên và chữ viết tắt đã duyệt.</p>${micro}<h3 class="fullWidth">Macro — đánh giá toàn câu</h3><p class="hint fullWidth">Chấm độc lập từng tiêu chí bằng 0, 1 hoặc 2.</p>${macro}<section class="annotationGroup fullWidth"><h3>Xác nhận</h3>${errors.length ? `<div class="errorBox"><strong>Cần hoàn tất:</strong> ${errors.map(esc).join(' ')}</div>` : '<div class="okBox">Các trường bắt buộc đã đầy đủ.</div>'}<div class="question">Độ tự tin (tùy chọn)</div><div class="radioTiles" data-confidence-group>${[['low', 'Thấp'], ['medium', 'Trung bình'], ['high', 'Cao']].map(([v, name], i) => `<button class="tile ${app.form.confidence === v ? 'selected' : ''}" data-confidence="${v}" aria-pressed="${app.form.confidence === v}"><strong>${i + 1}. ${name}</strong></button>`).join('')}</div><div class="fieldGroup"><label for="annotNote">Ghi chú (tùy chọn)</label><textarea id="annotNote" class="textArea" placeholder="Ghi chú cụ thể điểm bất thường (nếu có)…">${esc(app.form.note || '')}</textarea></div><div class="statusActions"><button class="btn primary" id="submitAnnotation" ${errors.length ? 'disabled' : ''}>✓ Gửi phiếu đánh giá</button><button class="btn danger" data-invalid="invalid">Không thể chấm (Invalid)</button><button class="btn" data-invalid="skipped">Bỏ qua (Skipped)</button></div><p class="small" style="margin:9px 0 0">Invalid chỉ dùng cho file hoặc dữ liệu hỏng. Lỗi đọc và phát âm cần ghi ở Micro.</p></section></div>`;
+      return `<div class="annotationSections"><section class="annotationSection" aria-labelledby="microHeading"><h3 id="microHeading">Micro — ghi lỗi cụ thể</h3><p class="hint fullWidth">Mỗi nhóm chọn Không có lỗi hoặc một hay nhiều lỗi. Chấp nhận cách đọc số, tên và chữ viết tắt đã duyệt.</p><div class="annotationGrid">${micro}</div></section><section class="annotationSection" aria-labelledby="macroHeading"><h3 id="macroHeading">Macro — đánh giá toàn câu</h3><p class="hint fullWidth">Chấm độc lập từng tiêu chí bằng 0, 1 hoặc 2.</p><div class="annotationGrid">${macro}</div></section><section class="annotationSection" aria-label="Thông tin bổ sung và gửi phiếu"><div class="question">Độ tự tin (tùy chọn)</div><div class="radioTiles" data-confidence-group>${[['low', 'Thấp'], ['medium', 'Trung bình'], ['high', 'Cao']].map(([v, name], i) => `<button class="tile ${app.form.confidence === v ? 'selected' : ''}" data-confidence="${v}" aria-pressed="${app.form.confidence === v}"><strong>${i + 1}. ${name}</strong></button>`).join('')}</div><div class="fieldGroup"><label for="annotNote">Ghi chú (tùy chọn)</label><textarea id="annotNote" class="textArea" placeholder="Ghi chú cụ thể điểm bất thường (nếu có)…">${esc(app.form.note || '')}</textarea></div><div class="statusActions"><button class="btn primary" id="submitAnnotation" ${errors.length ? 'disabled' : ''}>✓ Gửi phiếu đánh giá</button><button class="btn danger" data-invalid="invalid">Không thể chấm (Invalid)</button><button class="btn" data-invalid="skipped">Bỏ qua (Skipped)</button></div><p class="small" style="margin:9px 0 0">Invalid chỉ dùng cho file hoặc dữ liệu hỏng. Lỗi đọc và phát âm cần ghi ở Micro.</p></section></div>`;
     }
     function validateForm() { const errors = []; for (const group of MICRO_GROUPS) { const values = app.form[group.key]; if (!Array.isArray(values) || values.some(value => !group.options.some(option => option[0] === value))) errors.push('Hoàn tất nhóm ' + group.name + '.'); } for (const [key, criterion] of Object.entries(CRITERIA)) if (!Number.isInteger(app.form[key]) || app.form[key] < 0 || app.form[key] > 2) errors.push('Chấm ' + criterion.name + ' từ 0 đến 2.'); return errors }
     function renderEvaluator() {

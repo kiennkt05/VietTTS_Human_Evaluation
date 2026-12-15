@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-assert.match(html, /\.annotationFields\s*\{[^}]*grid-template-columns:\s*repeat\(3,minmax\(0,1fr\)\)/);
+assert.match(html, /\.annotationGrid\s*\{[^}]*grid-template-columns:\s*repeat\(3,minmax\(0,1fr\)\)/);
 const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
 assert.ok(script);
 const boot = script.search(/document\.addEventListener\('keydown',\s*handleEvaluatorKey\);\s*setupListeners\(\);/);
@@ -34,7 +34,10 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.equal(app.workflow, 'single_micro_macro');
   assert.match(fn('dockHtml')(), /id="flagSample"/);
   const form = fn('stageContent')();
+  assert.equal((form.match(/<section class="annotationSection"/g) || []).length, 3);
+  assert.equal((form.match(/<div class="annotationGrid">/g) || []).length, 2);
   assert.doesNotMatch(form, /Phiếu Single Audio|id="stageTitle"/);
+  assert.doesNotMatch(form, /<h3>Xác nhận<\/h3>|Cần hoàn tất:|Các trường bắt buộc đã đầy đủ/);
   assert.match(form, /<strong>Thiếu<\/strong><span class="choiceExplanation">Bỏ từ, cụm hoặc phần cuối câu\.<\/span>/);
   assert.match(form, /<strong>Bất hợp lý rõ<\/strong><span class="choiceExplanation">/);
   for (const group of ['reading_pronunciation','timing','signal']) assert.match(form, new RegExp('data-micro-group="' + group + '"'));
@@ -59,6 +62,7 @@ const key = (value, target = {isContentEditable: false, closest: () => null}) =>
   assert.equal(key('2', {isContentEditable: false, closest: query => query === '[data-confidence-group]' ? {} : null}), true);
   assert.equal(app.form.confidence, 'medium');
   assert.doesNotMatch(fn('stageContent')(), /id="submitAnnotation"[^>]*disabled/);
+  assert.doesNotMatch(fn('stageContent')(), /<h3>Xác nhận<\/h3>|Cần hoàn tất:|Các trường bắt buộc đã đầy đủ/);
   assert.equal(key(' '), true);
   assert.equal(key(' '), true);
   assert.equal(audio.plays, 1);
