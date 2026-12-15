@@ -1354,8 +1354,14 @@
       min-height: 0;
       padding: 19px;
       max-height: calc(100dvh - 246px);
-      overflow-y: auto;
-      background: var(--sub)
+      overflow-y: auto
+    }
+
+    .evaluatorFlow>.stageCard:not(.emptyStage) {
+      padding: 0;
+      background: transparent;
+      border: 0;
+      box-shadow: none
     }
 
     .annotationSections { display: grid; gap: 14px }
